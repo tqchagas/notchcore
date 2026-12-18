@@ -435,26 +435,73 @@ public final class GeminiUsageProvider: AIUsageProvider {
     }
 
     private let keychain: KeychainStore
-    private let oauthCredsURL: URL
-    private let accountsURL: URL
-    public let webSession: GeminiWebSessionManager
+    public let browserAuth: GeminiBrowserAuthManager
 
     public init(
         keychain: KeychainStore,
-        webSession: GeminiWebSessionManager = GeminiWebSessionManager(),
-        oauthCredsURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/oauth_creds.json"),
-        accountsURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/google_accounts.json")
+        browserAuth: GeminiBrowserAuthManager? = nil
     ) {
         self.keychain = keychain
-        self.webSession = webSession
-        self.oauthCredsURL = oauthCredsURL
-        self.accountsURL = accountsURL
+        self.browserAuth = browserAuth ?? GeminiBrowserAuthManager(keychain: keychain)
     }
 
     public func refresh(now: Date = Date()) async -> AIProviderSnapshot {
-        // 1. Authenticated Google Gemini web session (`gemini.google.com/usage`)
-        if webSession.isConnected {
-            if let snap = await webSession.fetchUsageInBackground() ?? webSession.latestSnapshot {
+        // 1. Browser OAuth PKCE access token (with automatic refresh_token renewal)
+        if let oauthToken = await browserAuth.validOAuthAccessToken(), !oauthToken.isEmpty {
+            let assist = await fetchLoadCodeAssist(accessToken: oauthToken)
+            let quotaResult = await fetchQuotaBuckets(accessToken: oauthToken, projectID: assist?.projectID)
+            switch quotaResult {
+            case .success(let buckets):
+                return buildSnapshot(buckets: buckets, tierLabel: assist?.tierLabel, now: now)
+            case .unauthorized:
+                return AIProviderSnapshot(
+                    id: providerID,
+                    displayName: displayName,
+                    iconSystemName: "sparkle",
+                    planBadge: "OAuth",
+                    windowUsedRatio: 0,
+                    windowLabel: "Quota",
+                    tokensToday: 0,
+                    costTodayUSD: 0,
+                    statusNote: "OAuth expired — click Authorize in Browser in Settings"
+                )
+            case .failed(let msg):
+                return AIProviderSnapshot(
+                    id: providerID,
+                    displayName: displayName,
+                    iconSystemName: "sparkle",
+                    planBadge: assist?.tierLabel,
+                    windowUsedRatio: 0,
+                    windowLabel: "Quota",
+                    tokensToday: 0,
+                    costTodayUSD: 0,
+                    statusNote: msg
+                )
+            }
+        }
+
+        let manualCred = try? keychain.getString(account: "ai.gemini.token")
+        let envKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"]
+
+        // 2. Official Gemini Developer API key (AI Studio) starts with "AIza"
+        if let apiKey = [manualCred, envKey].compactMap({ $0 }).first(where: { $0.hasPrefix("AIza") }) {
+            let valid = await verifyGeminiAPIKey(apiKey)
+            return AIProviderSnapshot(
+                id: providerID,
+                displayName: displayName,
+                iconSystemName: "sparkle",
+                planBadge: valid ? "API Key" : nil,
+                windowUsedRatio: 0,
+                windowLabel: "Developer API",
+                tokensToday: 0,
+                costTodayUSD: 0,
+                statusNote: valid ? "Connected via Gemini AI Studio API key" : "Invalid Gemini API key"
+            )
+        }
+
+        // 3. Optional Cookie header from default browser (`gemini.google.com/usage`)
+        if let cookieHeader = manualCred, cookieHeader.contains("=") {
+            if let snap = await fetchUsageWithCookieHeader(cookieHeader, now: now) {
                 return AIProviderSnapshot(
                     id: providerID,
                     displayName: displayName,
@@ -471,36 +518,6 @@ public final class GeminiUsageProvider: AIUsageProvider {
                     statusNote: nil
                 )
             }
-            return AIProviderSnapshot(
-                id: providerID,
-                displayName: displayName,
-                iconSystemName: "sparkle",
-                planBadge: "Google",
-                windowUsedRatio: 0,
-                windowLabel: "Usage",
-                tokensToday: 0,
-                costTodayUSD: 0,
-                statusNote: "Signed in — open Sign in to Google Gemini to sync usage page"
-            )
-        }
-
-        let manualToken = try? keychain.getString(account: "ai.gemini.token")
-        let envKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"]
-
-        // 2. Official Gemini Developer API key (AI Studio) starts with "AIza"
-        if let apiKey = [manualToken, envKey].compactMap({ $0 }).first(where: { $0.hasPrefix("AIza") }) {
-            let valid = await verifyGeminiAPIKey(apiKey)
-            return AIProviderSnapshot(
-                id: providerID,
-                displayName: displayName,
-                iconSystemName: "sparkle",
-                planBadge: valid ? "API Key" : nil,
-                windowUsedRatio: 0,
-                windowLabel: "Developer API",
-                tokensToday: 0,
-                costTodayUSD: 0,
-                statusNote: valid ? "Connected via Gemini Developer API key" : "Invalid Gemini API key"
-            )
         }
 
         return AIProviderSnapshot(
@@ -511,8 +528,23 @@ public final class GeminiUsageProvider: AIUsageProvider {
             windowLabel: "5h / Weekly",
             tokensToday: 0,
             costTodayUSD: 0,
-            statusNote: "Click 'Sign in to Google Gemini' in Settings"
+            statusNote: "Authorize in your browser in Settings → Google Gemini"
         )
+    }
+
+    private func fetchUsageWithCookieHeader(_ cookie: String, now: Date) async -> GeminiWebQuotaSnapshot? {
+        var req = URLRequest(url: GeminiBrowserAuthManager.usageURL)
+        req.timeoutInterval = 5
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let html = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        let plainText = html.replacingOccurrences(of: "<[^>]+>", with: "\n", options: .regularExpression)
+        return GeminiUsageTextParser.parse(pageText: plainText, now: now)
     }
 
     private func verifyGeminiAPIKey(_ apiKey: String) async -> Bool {
@@ -667,25 +699,6 @@ public final class GeminiUsageProvider: AIUsageProvider {
         let hours = mins / 60
         let remMins = mins % 60
         return hours > 0 ? "\(hours)h \(remMins)m" : "\(max(1, remMins))m"
-    }
-
-    private func readOAuthCreds() -> (accessToken: String, expiryMs: Double?)? {
-        guard let data = try? Data(contentsOf: oauthCredsURL),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let token = json["access_token"] as? String else {
-            return nil
-        }
-        let expiry = (json["expiry_date"] as? Double) ?? (json["expiry_date"] as? Int).map(Double.init)
-        return (token, expiry)
-    }
-
-    private func readActiveAccountEmail() -> String? {
-        guard let data = try? Data(contentsOf: accountsURL),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let active = json["active"] as? String, !active.isEmpty else {
-            return nil
-        }
-        return active
     }
 }
 

@@ -35,7 +35,7 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
         }
     }
     public var playAlertSound: Bool = true
-    public let geminiWebSession = GeminiWebSessionManager()
+    public let geminiBrowserAuth: GeminiBrowserAuthManager
 
     private let settings: SettingsStore
     private let keychain: KeychainStore
@@ -51,6 +51,7 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
     public init(settings: SettingsStore, keychain: KeychainStore) {
         self.settings = settings
         self.keychain = keychain
+        self.geminiBrowserAuth = GeminiBrowserAuthManager(keychain: keychain)
         self.pinTopProviderOnPill = UserDefaults.standard.bool(forKey: "notchcore.ai.pinTopProviderOnPill")
         let act = AsyncStream.makeStream(of: [LiveActivityItem].self)
         self.activitiesStream = act.stream
@@ -69,7 +70,7 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
             sessionsDir: home.appendingPathComponent(".codex/sessions"),
             authFileURL: home.appendingPathComponent(".codex/auth.json")
         )
-        let gemini = GeminiUsageProvider(keychain: keychain, webSession: geminiWebSession)
+        let gemini = GeminiUsageProvider(keychain: keychain, browserAuth: geminiBrowserAuth)
         let cursor = CursorUsageProvider(keychain: keychain)
         let copilot = CopilotUsageProvider(keychain: keychain)
 
@@ -426,6 +427,7 @@ private struct AIUsageSettingsView: View {
     let keychain: KeychainStore
     let onReload: () -> Void
 
+    @State private var geminiOAuthClientID = UserDefaults.standard.string(forKey: "notchcore.gemini.oauthClientID") ?? ""
     @State private var geminiToken = ""
     @State private var cursorToken = ""
     @State private var copilotToken = ""
@@ -451,28 +453,52 @@ private struct AIUsageSettingsView: View {
                 .font(.callout)
                 .foregroundStyle(.white.opacity(0.9))
 
-            HStack {
-                Label("Google Gemini Account (gemini.google.com/usage)", systemImage: "sparkle")
-                    .font(.callout)
-                    .foregroundStyle(.white.opacity(0.9))
-                Spacer()
-                if module.geminiWebSession.isConnected {
-                    Button("Sign Out") {
-                        Task {
-                            await module.geminiWebSession.signOut()
-                            onReload()
-                        }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("Google Gemini (Default Browser Auth)", systemImage: "sparkle")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Button("Open Usage") {
+                        module.geminiBrowserAuth.openUsageInDefaultBrowser()
                     }
                     .controlSize(.small)
-                }
-                Button(module.geminiWebSession.isConnected ? "Re-sync" : "Sign in to Google Gemini") {
-                    module.geminiWebSession.openSignInWindow { _ in
-                        onReload()
+                    Button("Get API Key") {
+                        module.geminiBrowserAuth.openAIStudioInDefaultBrowser()
+                    }
+                    .controlSize(.small)
+                    if module.geminiBrowserAuth.hasStoredCredentials {
+                        Button("Disconnect") {
+                            module.geminiBrowserAuth.disconnect()
+                            onReload()
+                        }
+                        .controlSize(.small)
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+
+                HStack {
+                    TextField("Google OAuth Client ID (for browser PKCE)", text: $geminiOAuthClientID)
+                        .textFieldStyle(.roundedBorder)
+                    Button(module.geminiBrowserAuth.isAuthorizing ? "Waiting…" : "Authorize in Browser") {
+                        UserDefaults.standard.set(geminiOAuthClientID, forKey: "notchcore.gemini.oauthClientID")
+                        Task {
+                            let ok = await module.geminiBrowserAuth.authorizeInDefaultBrowser(clientID: geminiOAuthClientID)
+                            if ok { onReload() }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(module.geminiBrowserAuth.isAuthorizing || geminiOAuthClientID.isEmpty)
+                }
+
+                if let msg = module.geminiBrowserAuth.authStatusMessage {
+                    Text(msg)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.7))
+                }
             }
+            .padding(8)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
 
             ForEach(settings.aiProviderOrder, id: \.self) { pid in
                 HStack {
@@ -496,10 +522,10 @@ private struct AIUsageSettingsView: View {
             }
 
             HStack {
-                SecureField("Google Gemini OAuth Token (optional override)", text: $geminiToken)
+                SecureField("Google Gemini API Key (AIza...) or Browser Cookie", text: $geminiToken)
                     .textFieldStyle(.roundedBorder)
                 Button("Save") {
-                    try? keychain.setString(geminiToken, account: "ai.gemini.token")
+                    try? module.geminiBrowserAuth.saveManualCredential(geminiToken)
                     geminiToken = ""
                     onReload()
                 }
