@@ -50,7 +50,7 @@ public struct NowPlayingTrack: Equatable, Sendable {
 
 @MainActor
 @Observable
-public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, HomeCardProvider {
+public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, HomeCardProvider, SettingsSectionProvider {
     public let id = "now-playing"
     public let displayName = "Now Playing"
     public let iconSystemName = "music.note"
@@ -60,14 +60,26 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
 
     public let defaultCardOrder = 10
     public let cardSize: HomeCardSize = .wide
+    public let settingsOrder = 10
+
+    /// Seconds to keep a paused track visible on the collapsed notch before retracting (0 = never hide).
+    public var pausedHideDelaySeconds: Int = 45 {
+        didSet {
+            UserDefaults.standard.set(pausedHideDelaySeconds, forKey: "notchcore.nowplaying.pausedHideDelay")
+            schedulePausedRetractIfNeeded()
+        }
+    }
 
     public private(set) var currentTrack: NowPlayingTrack?
     public private(set) var artworkImage: NSImage?
     private var artworkData: Data?
+    private var isHiddenFromPillDueToPause: Bool = false
 
     @ObservationIgnored private var spotifyObserver: NSObjectProtocol?
     @ObservationIgnored private var musicObserver: NSObjectProtocol?
+    @ObservationIgnored private var terminateObserver: NSObjectProtocol?
     @ObservationIgnored private var progressTask: Task<Void, Never>?
+    @ObservationIgnored private var pausedHideTask: Task<Void, Never>?
     @ObservationIgnored private let scriptQueue = DispatchQueue(label: "com.notchcore.nowplaying.applescript", qos: .userInitiated)
 
     @ObservationIgnored private var activitiesContinuation: AsyncStream<[LiveActivityItem]>.Continuation?
@@ -77,6 +89,9 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
         let act = AsyncStream.makeStream(of: [LiveActivityItem].self)
         self.activitiesStream = act.stream
         self.activitiesContinuation = act.continuation
+        if UserDefaults.standard.object(forKey: "notchcore.nowplaying.pausedHideDelay") != nil {
+            self.pausedHideDelaySeconds = UserDefaults.standard.integer(forKey: "notchcore.nowplaying.pausedHideDelay")
+        }
     }
 
     public func start() async {
@@ -118,6 +133,17 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
             }
         }
 
+        terminateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let bundleID = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
+            Task { @MainActor in
+                self?.handleAppTerminated(bundleID: bundleID)
+            }
+        }
+
         await refreshActivePlayer()
     }
 
@@ -125,21 +151,74 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
         let center = DistributedNotificationCenter.default()
         if let spotifyObserver { center.removeObserver(spotifyObserver) }
         if let musicObserver { center.removeObserver(musicObserver) }
+        if let terminateObserver { NSWorkspace.shared.notificationCenter.removeObserver(terminateObserver) }
         spotifyObserver = nil
         musicObserver = nil
+        terminateObserver = nil
         progressTask?.cancel()
         progressTask = nil
+        pausedHideTask?.cancel()
+        pausedHideTask = nil
         currentTrack = nil
         artworkImage = nil
+        isHiddenFromPillDueToPause = false
         state = .stopped
         activitiesContinuation?.yield([])
+    }
+
+    private func handleAppTerminated(bundleID: String?) {
+        guard let bundleID, let track = currentTrack else { return }
+        if (track.player == .spotify && bundleID == "com.spotify.client")
+            || (track.player == .appleMusic && bundleID == "com.apple.Music") {
+            pausedHideTask?.cancel()
+            pausedHideTask = nil
+            progressTask?.cancel()
+            progressTask = nil
+            currentTrack = nil
+            artworkImage = nil
+            artworkData = nil
+            isHiddenFromPillDueToPause = false
+            activitiesContinuation?.yield([])
+        }
+    }
+
+    private func schedulePausedRetractIfNeeded() {
+        pausedHideTask?.cancel()
+        pausedHideTask = nil
+
+        guard let track = currentTrack else {
+            isHiddenFromPillDueToPause = false
+            return
+        }
+
+        if track.isPlaying {
+            isHiddenFromPillDueToPause = false
+            return
+        }
+
+        guard pausedHideDelaySeconds > 0 else {
+            isHiddenFromPillDueToPause = false
+            return
+        }
+
+        let delay = pausedHideDelaySeconds
+        pausedHideTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            if self.currentTrack?.isPlaying == false {
+                self.isHiddenFromPillDueToPause = true
+                self.publishLiveActivity()
+            }
+        }
     }
 
     public func togglePlayPause() {
         guard let player = currentTrack?.player else { return }
         runAppleScript(for: player, command: "playpause")
         currentTrack?.isPlaying.toggle()
+        isHiddenFromPillDueToPause = false
         syncProgressTimer()
+        schedulePausedRetractIfNeeded()
         publishLiveActivity()
     }
 
@@ -201,8 +280,10 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
             isPlaying: stateStr == "Playing",
             artworkURL: artURL
         )
+        isHiddenFromPillDueToPause = false
         loadArtwork(url: artURL)
         syncProgressTimer()
+        schedulePausedRetractIfNeeded()
         publishLiveActivity()
     }
 
@@ -222,7 +303,9 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
             position: 0,
             isPlaying: stateStr == "Playing"
         )
+        isHiddenFromPillDueToPause = false
         syncProgressTimer()
+        schedulePausedRetractIfNeeded()
         publishLiveActivity()
     }
 
@@ -259,6 +342,7 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
                     appVolume: Double(parts[5]) ?? 80
                 )
                 self?.syncProgressTimer()
+                self?.schedulePausedRetractIfNeeded()
                 self?.publishLiveActivity()
             }
         }
@@ -287,6 +371,7 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
                     appVolume: Double(parts[5]) ?? 80
                 )
                 self?.syncProgressTimer()
+                self?.schedulePausedRetractIfNeeded()
                 self?.publishLiveActivity()
             }
         }
@@ -325,7 +410,7 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
     }
 
     private func publishLiveActivity() {
-        guard let track = currentTrack else {
+        guard let track = currentTrack, !isHiddenFromPillDueToPause else {
             activitiesContinuation?.yield([])
             return
         }
@@ -368,6 +453,37 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
 
     public func makeHomeCardView() -> AnyView {
         AnyView(NowPlayingHomeCardView(module: self))
+    }
+
+    public func makeSettingsView() -> AnyView {
+        AnyView(NowPlayingSettingsView(module: self))
+    }
+}
+
+private struct NowPlayingSettingsView: View {
+    @Bindable var module: NowPlayingModule
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Now Playing Behavior")
+                .font(.headline)
+                .foregroundStyle(.white)
+
+            HStack {
+                Text("Hide paused track from notch after")
+                    .font(.callout)
+                    .foregroundStyle(.white.opacity(0.9))
+                Spacer()
+                Picker("", selection: $module.pausedHideDelaySeconds) {
+                    Text("15s").tag(15)
+                    Text("45s (Default)").tag(45)
+                    Text("2 min").tag(120)
+                    Text("Never").tag(0)
+                }
+                .labelsHidden()
+                .frame(width: 130)
+            }
+        }
     }
 }
 

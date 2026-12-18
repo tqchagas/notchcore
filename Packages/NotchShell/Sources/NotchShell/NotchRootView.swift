@@ -155,6 +155,9 @@ public struct NotchRootView: View {
                     viewModel.registry.liveActivities.dismissToast()
                     onRequestExpand(target)
                 }
+                .onHover { hovering in
+                    viewModel.registry.liveActivities.setToastHovered(hovering)
+                }
                 .padding(.horizontal, earPad + 14)
                 .padding(.top, 6)
                 .padding(.bottom, 12)

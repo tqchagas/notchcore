@@ -437,22 +437,57 @@ public final class GeminiUsageProvider: AIUsageProvider {
     private let keychain: KeychainStore
     private let oauthCredsURL: URL
     private let accountsURL: URL
+    public let webSession: GeminiWebSessionManager
 
     public init(
         keychain: KeychainStore,
+        webSession: GeminiWebSessionManager = GeminiWebSessionManager(),
         oauthCredsURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/oauth_creds.json"),
         accountsURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/google_accounts.json")
     ) {
         self.keychain = keychain
+        self.webSession = webSession
         self.oauthCredsURL = oauthCredsURL
         self.accountsURL = accountsURL
     }
 
     public func refresh(now: Date = Date()) async -> AIProviderSnapshot {
+        // 1. Authenticated Google Gemini web session (`gemini.google.com/usage`)
+        if webSession.isConnected {
+            if let snap = await webSession.fetchUsageInBackground() ?? webSession.latestSnapshot {
+                return AIProviderSnapshot(
+                    id: providerID,
+                    displayName: displayName,
+                    iconSystemName: "sparkle",
+                    planBadge: snap.planBadge ?? "Google",
+                    windowUsedRatio: snap.primaryUsedRatio,
+                    windowLabel: snap.primaryLabel,
+                    resetCountdownText: snap.primaryResetText,
+                    secondaryWindowUsedRatio: snap.secondaryUsedRatio,
+                    secondaryWindowLabel: snap.secondaryLabel,
+                    secondaryResetCountdownText: snap.secondaryResetText,
+                    tokensToday: 0,
+                    costTodayUSD: 0,
+                    statusNote: nil
+                )
+            }
+            return AIProviderSnapshot(
+                id: providerID,
+                displayName: displayName,
+                iconSystemName: "sparkle",
+                planBadge: "Google",
+                windowUsedRatio: 0,
+                windowLabel: "Usage",
+                tokensToday: 0,
+                costTodayUSD: 0,
+                statusNote: "Signed in — open Sign in to Google Gemini to sync usage page"
+            )
+        }
+
         let manualToken = try? keychain.getString(account: "ai.gemini.token")
         let envKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"]
 
-        // Official Gemini Developer API key (AI Studio) starts with "AIza"
+        // 2. Official Gemini Developer API key (AI Studio) starts with "AIza"
         if let apiKey = [manualToken, envKey].compactMap({ $0 }).first(where: { $0.hasPrefix("AIza") }) {
             let valid = await verifyGeminiAPIKey(apiKey)
             return AIProviderSnapshot(
@@ -468,55 +503,16 @@ public final class GeminiUsageProvider: AIUsageProvider {
             )
         }
 
-        let creds = readOAuthCreds()
-        let token = (manualToken?.isEmpty == false ? manualToken : nil) ?? creds?.accessToken
-
-        guard let token, !token.isEmpty else {
-            return AIProviderSnapshot(
-                id: providerID,
-                displayName: displayName,
-                iconSystemName: "sparkle",
-                windowUsedRatio: 0,
-                windowLabel: "Pro quota",
-                tokensToday: 0,
-                costTodayUSD: 0,
-                statusNote: "Save Gemini API Key (AI Studio) in Settings"
-            )
-        }
-
-        // 1. Discover project + tier via loadCodeAssist
-        let assist = await fetchLoadCodeAssist(accessToken: token)
-
-        // 2. Fetch live quota buckets via retrieveUserQuota
-        let quotaResult = await fetchQuotaBuckets(accessToken: token, projectID: assist?.projectID)
-        switch quotaResult {
-        case .success(let buckets):
-            return buildSnapshot(buckets: buckets, tierLabel: assist?.tierLabel, now: now)
-        case .unauthorized:
-            return AIProviderSnapshot(
-                id: providerID,
-                displayName: displayName,
-                iconSystemName: "sparkle",
-                planBadge: "Antigravity",
-                windowUsedRatio: 0,
-                windowLabel: "Quota",
-                tokensToday: 0,
-                costTodayUSD: 0,
-                statusNote: "Legacy Gemini CLI OAuth retired — add AI Studio API key in Settings"
-            )
-        case .failed(let msg):
-            return AIProviderSnapshot(
-                id: providerID,
-                displayName: displayName,
-                iconSystemName: "sparkle",
-                planBadge: assist?.tierLabel,
-                windowUsedRatio: 0,
-                windowLabel: "Pro quota",
-                tokensToday: 0,
-                costTodayUSD: 0,
-                statusNote: msg
-            )
-        }
+        return AIProviderSnapshot(
+            id: providerID,
+            displayName: displayName,
+            iconSystemName: "sparkle",
+            windowUsedRatio: 0,
+            windowLabel: "5h / Weekly",
+            tokensToday: 0,
+            costTodayUSD: 0,
+            statusNote: "Click 'Sign in to Google Gemini' in Settings"
+        )
     }
 
     private func verifyGeminiAPIKey(_ apiKey: String) async -> Bool {

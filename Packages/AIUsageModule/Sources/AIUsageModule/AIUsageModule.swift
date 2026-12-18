@@ -22,8 +22,20 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
 
     public private(set) var snapshots: [AIProviderSnapshot] = []
     public private(set) var dailySeries: [DailyTokenPoint] = []
+    /// 3-zone smart thresholds:
+    /// - 0..69%: calm (hidden on collapsed pill unless `pinTopProviderOnPill` is true)
+    /// - 70..84%: transient amber toast only (no pill clutter)
+    /// - 85..94% & >=95%: toast + persistent badge on collapsed pill until reset
     public var alertTiers: [Double] = [0.70, 0.85, 0.95]
+    public var persistentPillThreshold: Double = 0.85
+    public var pinTopProviderOnPill: Bool = false {
+        didSet {
+            UserDefaults.standard.set(pinTopProviderOnPill, forKey: "notchcore.ai.pinTopProviderOnPill")
+            recomputePillActivities()
+        }
+    }
     public var playAlertSound: Bool = true
+    public let geminiWebSession = GeminiWebSessionManager()
 
     private let settings: SettingsStore
     private let keychain: KeychainStore
@@ -39,6 +51,7 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
     public init(settings: SettingsStore, keychain: KeychainStore) {
         self.settings = settings
         self.keychain = keychain
+        self.pinTopProviderOnPill = UserDefaults.standard.bool(forKey: "notchcore.ai.pinTopProviderOnPill")
         let act = AsyncStream.makeStream(of: [LiveActivityItem].self)
         self.activitiesStream = act.stream
         self.activitiesContinuation = act.continuation
@@ -56,7 +69,7 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
             sessionsDir: home.appendingPathComponent(".codex/sessions"),
             authFileURL: home.appendingPathComponent(".codex/auth.json")
         )
-        let gemini = GeminiUsageProvider(keychain: keychain)
+        let gemini = GeminiUsageProvider(keychain: keychain, webSession: geminiWebSession)
         let cursor = CursorUsageProvider(keychain: keychain)
         let copilot = CopilotUsageProvider(keychain: keychain)
 
@@ -103,6 +116,10 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
             dailySeries = claude.recentDailySeries(now: now)
         }
 
+        recomputePillActivities()
+    }
+
+    private func recomputePillActivities() {
         var alerts: [LiveActivityItem] = []
         let minTier = alertTiers.min() ?? 0.70
 
@@ -128,6 +145,22 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
                 )
             }
         }
+
+        // Optional: keep top active AI meter pinned on the collapsed pill even in green zone (0–69%)
+        if alerts.isEmpty && pinTopProviderOnPill,
+           let top = snapshots.max(by: { $0.windowUsedRatio < $1.windowUsedRatio }) {
+            let pct = Int(round(top.windowUsedRatio * 100))
+            alerts.append(LiveActivityItem(
+                id: "ai-pinned-\(top.id)",
+                moduleID: id,
+                title: "\(top.displayName) \(pct)%",
+                subtitle: top.resetCountdownText,
+                iconSystemName: "sparkles",
+                accentColorName: pct >= 70 ? "orange" : "purple",
+                priority: .media
+            ))
+        }
+
         activitiesContinuation?.yield(alerts)
     }
 
@@ -158,7 +191,20 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
         alerts: inout [LiveActivityItem]
     ) {
         guard ratio >= minTier else {
-            lastAlertedTierByKey.removeValue(forKey: key)
+            // If window was previously alerted (>=70%) and dropped back below 20%, announce quota reset!
+            if let prev = lastAlertedTierByKey[key], prev >= minTier, ratio < 0.20 {
+                lastAlertedTierByKey.removeValue(forKey: key)
+                toastContinuation?.yield(NotchToast(
+                    title: "\(providerName) quota reset",
+                    subtitle: "\(windowLabel) is fresh again — ready to go",
+                    iconSystemName: "checkmark.seal.fill",
+                    accentColorName: "green",
+                    targetTabID: "ai",
+                    duration: 3.5
+                ))
+            } else if ratio < minTier - 0.05 {
+                lastAlertedTierByKey.removeValue(forKey: key)
+            }
             return
         }
         let highestCrossed = alertTiers.filter { ratio >= $0 }.max() ?? minTier
@@ -180,15 +226,18 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
             ))
         }
 
-        alerts.append(LiveActivityItem(
-            id: "ai-limit-\(key)",
-            moduleID: id,
-            title: "\(providerName) \(pct)%",
-            subtitle: resetText,
-            iconSystemName: "exclamationmark.triangle.fill",
-            accentColorName: pct >= 95 ? "red" : "orange",
-            priority: .alert
-        ))
+        // Zone 2 (70–84%): toast only; Zone 3 (>=85%): persistent badge on collapsed pill until reset!
+        if ratio >= persistentPillThreshold {
+            alerts.append(LiveActivityItem(
+                id: "ai-limit-\(key)",
+                moduleID: id,
+                title: "\(providerName) \(pct)%",
+                subtitle: resetText,
+                iconSystemName: "exclamationmark.triangle.fill",
+                accentColorName: pct >= 95 ? "red" : "orange",
+                priority: .alert
+            ))
+        }
     }
 
     public func makeHomeCardView() -> AnyView {
@@ -397,6 +446,33 @@ private struct AIUsageSettingsView: View {
             Toggle("Play chime when crossing AI limit tier", isOn: $module.playAlertSound)
                 .font(.callout)
                 .foregroundStyle(.white.opacity(0.9))
+
+            Toggle("Always show top AI meter on collapsed pill (even < 85%)", isOn: $module.pinTopProviderOnPill)
+                .font(.callout)
+                .foregroundStyle(.white.opacity(0.9))
+
+            HStack {
+                Label("Google Gemini Account (gemini.google.com/usage)", systemImage: "sparkle")
+                    .font(.callout)
+                    .foregroundStyle(.white.opacity(0.9))
+                Spacer()
+                if module.geminiWebSession.isConnected {
+                    Button("Sign Out") {
+                        Task {
+                            await module.geminiWebSession.signOut()
+                            onReload()
+                        }
+                    }
+                    .controlSize(.small)
+                }
+                Button(module.geminiWebSession.isConnected ? "Re-sync" : "Sign in to Google Gemini") {
+                    module.geminiWebSession.openSignInWindow { _ in
+                        onReload()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
 
             ForEach(settings.aiProviderOrder, id: \.self) { pid in
                 HStack {

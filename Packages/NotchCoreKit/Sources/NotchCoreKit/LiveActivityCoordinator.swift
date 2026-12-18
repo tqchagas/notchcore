@@ -11,6 +11,7 @@ public final class LiveActivityCoordinator {
     public private(set) var activeOverlay: OverlayRequest?
     public private(set) var activeToast: NotchToast?
     private var toastDismissTask: Task<Void, Never>?
+    private var isToastHovered: Bool = false
 
     public init(maxVisibleSlots: Int = 3) {
         self.maxVisibleSlots = max(1, maxVisibleSlots)
@@ -19,12 +20,28 @@ public final class LiveActivityCoordinator {
     public func presentToast(_ toast: NotchToast) {
         toastDismissTask?.cancel()
         activeToast = toast
-        let duration = max(0.8, toast.duration)
-        let toastID = toast.id
+        if !isToastHovered {
+            scheduleToastDismiss(toastID: toast.id, delay: max(0.8, toast.duration))
+        }
+    }
+
+    public func setToastHovered(_ hovered: Bool) {
+        isToastHovered = hovered
+        guard let current = activeToast else { return }
+        if hovered {
+            toastDismissTask?.cancel()
+            toastDismissTask = nil
+        } else {
+            scheduleToastDismiss(toastID: current.id, delay: 1.0)
+        }
+    }
+
+    private func scheduleToastDismiss(toastID: String, delay: TimeInterval) {
+        toastDismissTask?.cancel()
         toastDismissTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(duration))
+            try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self else { return }
-            if self.activeToast?.id == toastID {
+            if self.activeToast?.id == toastID && !self.isToastHovered {
                 self.activeToast = nil
             }
         }
@@ -33,6 +50,7 @@ public final class LiveActivityCoordinator {
     public func dismissToast() {
         toastDismissTask?.cancel()
         toastDismissTask = nil
+        isToastHovered = false
         activeToast = nil
     }
 
