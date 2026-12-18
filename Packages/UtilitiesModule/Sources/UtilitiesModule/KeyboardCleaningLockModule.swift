@@ -69,8 +69,11 @@ public final class KeyboardCleaningLockModule: LiveActivityProvider, ToastProvid
 
     public func lockKeyboard(durationSeconds: Int = 60, cleanScreen: Bool = false) {
         guard AXIsProcessTrusted() else {
-            let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-            _ = AXIsProcessTrustedWithOptions(options)
+            NotificationCenter.default.post(name: .notchCoreRequestCollapse, object: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+                _ = AXIsProcessTrustedWithOptions(options)
+            }
             statusMessage = "Grant Accessibility permission to lock keys."
             toastContinuation?.yield(NotchToast(
                 title: "Accessibility Required",

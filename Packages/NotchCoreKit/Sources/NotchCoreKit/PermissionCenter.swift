@@ -2,6 +2,12 @@ import AppKit
 import ApplicationServices
 import AVFoundation
 
+public extension Notification.Name {
+    /// Posted before opening macOS TCC permission dialogs, System Settings, or external auth flows
+    /// so the high-level Notch panel collapses cleanly out of the way.
+    static let notchCoreRequestCollapse = Notification.Name("com.notchcore.requestCollapse")
+}
+
 @MainActor
 @Observable
 public final class PermissionCenter {
@@ -24,6 +30,8 @@ public final class PermissionCenter {
             cameraAuthorized = true
             return true
         case .notDetermined:
+            NotificationCenter.default.post(name: .notchCoreRequestCollapse, object: nil)
+            try? await Task.sleep(for: .milliseconds(180))
             let granted = await AVCaptureDevice.requestAccess(for: .video)
             cameraAuthorized = granted
             return granted
@@ -34,11 +42,15 @@ public final class PermissionCenter {
     }
 
     public func promptAccessibility() {
-        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        accessibilityAuthorized = AXIsProcessTrustedWithOptions(options)
+        NotificationCenter.default.post(name: .notchCoreRequestCollapse, object: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+            self?.accessibilityAuthorized = AXIsProcessTrustedWithOptions(options)
+        }
     }
 
     public func openSystemSettings(for kind: PermissionKind) {
+        NotificationCenter.default.post(name: .notchCoreRequestCollapse, object: nil)
         let urlString: String
         switch kind {
         case .camera:
@@ -49,7 +61,9 @@ public final class PermissionCenter {
             urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
         }
         if let url = URL(string: urlString) {
-            NSWorkspace.shared.open(url)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                NSWorkspace.shared.open(url)
+            }
         }
     }
 }

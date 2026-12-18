@@ -74,7 +74,7 @@ public struct NotchRootView: View {
             )
         case .expanded:
             return CGSize(
-                width: max(CGFloat(settings.expandedWidth), 740),
+                width: max(CGFloat(settings.expandedWidth), 840),
                 height: CGFloat(settings.expandedHeight)
             )
         }
@@ -369,10 +369,16 @@ public struct NotchRootView: View {
     }
 
     private var splitExpandedHeader: some View {
-        HStack(spacing: 0) {
-            // LEFT OF CAMERA: sleek obsidian capsule with smooth matchedGeometryEffect active pill
+        let earPad: CGFloat = metrics.hasHardwareNotch ? NotchGeometry.earWidth : 0
+        let totalInnerWidth = targetBodySize.width - (earPad * 2) - 28
+        // Strict hardware camera no-fly zone: NEVER allow tabs or buttons into the physical camera cutout
+        let cameraSafeGap: CGFloat = metrics.hasHardwareNotch ? max(metrics.hardwareNotchWidth + 24, 210) : 16
+        let sideWingWidth = max(180, (totalInnerWidth - cameraSafeGap) / 2.0)
+
+        return HStack(spacing: 0) {
+            // LEFT OF CAMERA: strictly clamped inside left wing so zero icons enter the camera notch
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 2) {
+                HStack(spacing: 1.5) {
                     headerTabItem(id: "home", title: "Home", icon: "house.fill")
                     headerTabItem(id: "ai", title: "AI", icon: "sparkles")
 
@@ -387,17 +393,14 @@ public struct NotchRootView: View {
             .overlay {
                 Capsule().strokeBorder(NotchTheme.cardBorderGradient, lineWidth: 0.6)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .clipShape(Capsule())
+            .frame(width: sideWingWidth, alignment: .leading)
 
-            // CENTER: physical webcam cutout gap on notched Macs
-            if metrics.hasHardwareNotch {
-                Color.clear
-                    .frame(width: max(metrics.hardwareNotchWidth - 22, 136), height: 30)
-            } else {
-                Spacer(minLength: 12)
-            }
+            // CENTER: guaranteed empty no-fly zone over the physical webcam cutout
+            Color.clear
+                .frame(width: cameraSafeGap, height: 30)
 
-            // RIGHT OF CAMERA: Notchy-style quick circular utilities + Detach + Pin + Settings + Collapse
+            // RIGHT OF CAMERA: strictly clamped inside right wing
             HStack(spacing: 6) {
                 ForEach(viewModel.registry.headerQuickActions) { quick in
                     HeaderCircleButton(
@@ -449,7 +452,7 @@ public struct NotchRootView: View {
                     onRequestCollapse()
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            .frame(width: sideWingWidth, alignment: .trailing)
         }
         .frame(height: 32)
     }
@@ -462,18 +465,18 @@ public struct NotchRootView: View {
             }
             onRequestRelayout()
         } label: {
-            HStack(spacing: 4.5) {
+            HStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .semibold))
                 if isSelected {
                     Text(title)
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .foregroundStyle(isSelected ? .white : .white.opacity(0.62))
-            .padding(.horizontal, isSelected ? 10 : 7)
+            .padding(.horizontal, isSelected ? 9 : 6)
             .frame(height: 24)
             .background {
                 if isSelected {

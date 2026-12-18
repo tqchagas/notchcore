@@ -94,9 +94,12 @@ public final class SystemHUDModule: InteractiveOverlayProvider, SettingsSectionP
     }
 
     public func requestAccessibilityAndInstallTap() {
-        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
-        installMediaKeyTap()
+        NotificationCenter.default.post(name: .notchCoreRequestCollapse, object: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(options)
+            self?.installMediaKeyTap()
+        }
     }
 
     private func installMediaKeyTap() {
@@ -373,6 +376,8 @@ private struct SystemHUDSettingsView: View {
                 .foregroundStyle(.white)
 
             Toggle("Hide macOS stock Volume HUD (show only NotchCore HUD)", isOn: $module.replaceSystemVolumeHUD)
+                .toggleStyle(.switch)
+                .controlSize(.small)
                 .font(.callout)
                 .foregroundStyle(.white.opacity(0.9))
 
@@ -380,12 +385,12 @@ private struct SystemHUDSettingsView: View {
                 HStack {
                     Text("Accessibility permission is required to intercept hardware volume keys.")
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(NotchTheme.amber)
                     Spacer()
                     Button("Grant Accessibility") {
                         module.requestAccessibilityAndInstallTap()
                     }
-                    .controlSize(.small)
+                    .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.amber, isProminent: true))
                 }
             }
         }

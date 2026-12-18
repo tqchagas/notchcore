@@ -23,6 +23,8 @@ public final class NotchWindowController: NSObject {
     private var outsideClickMonitor: Any?
     private var keyMonitor: Any?
     private var screenObserver: NSObjectProtocol?
+    private var collapseObserver: NSObjectProtocol?
+    private var appActivateObserver: NSObjectProtocol?
     private var hotKeyRefs: [EventHotKeyRef] = []
     private var hotKeyHandler: EventHandlerRef?
     private var shrinkFrameTask: Task<Void, Never>?
@@ -144,7 +146,7 @@ public final class NotchWindowController: NSObject {
                 let h = metrics.hardwareNotchHeight + 76 + Self.shadowBottomPadding
                 targetSize = CGSize(width: w, height: h)
             case .expanded:
-                let w = max(CGFloat(settings.expandedWidth), 740) + Self.shadowHorizontalPadding * 2
+                let w = max(CGFloat(settings.expandedWidth), 840) + Self.shadowHorizontalPadding * 2
                 let h = CGFloat(settings.expandedHeight) + Self.shadowBottomPadding
                 targetSize = CGSize(width: w, height: h)
             }
@@ -261,6 +263,34 @@ public final class NotchWindowController: NSObject {
             }
         }
 
+        collapseObserver = NotificationCenter.default.addObserver(
+            forName: .notchCoreRequestCollapse,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.viewModel.isPinnedOpen = false
+                self?.collapse()
+            }
+        }
+
+        appActivateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let bundleID = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier ?? ""
+            let isSystemPrompt = bundleID.contains("UserNotificationCenter")
+                || bundleID.contains("systempreferences")
+                || bundleID.contains("SecurityAgent")
+                || bundleID.contains("CoreServicesUIAgent")
+            guard isSystemPrompt else { return }
+            Task { @MainActor in
+                self?.viewModel.isPinnedOpen = false
+                self?.collapse()
+            }
+        }
+
         registerGlobalHotKeys()
     }
 
@@ -355,6 +385,14 @@ public final class NotchWindowController: NSObject {
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
+        }
+        if let collapseObserver {
+            NotificationCenter.default.removeObserver(collapseObserver)
+            self.collapseObserver = nil
+        }
+        if let appActivateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(appActivateObserver)
+            self.appActivateObserver = nil
         }
     }
 }

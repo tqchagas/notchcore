@@ -63,8 +63,8 @@ public final class SettingsStore {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        self.expandedWidth = max(760, defaults.object(forKey: Keys.expandedWidth) as? Double ?? 760)
-        self.expandedHeight = defaults.object(forKey: Keys.expandedHeight) as? Double ?? 400
+        self.expandedWidth = max(840, defaults.object(forKey: Keys.expandedWidth) as? Double ?? 840)
+        self.expandedHeight = max(410, defaults.object(forKey: Keys.expandedHeight) as? Double ?? 410)
         self.virtualPillWidth = defaults.object(forKey: Keys.virtualPillWidth) as? Double ?? 210
         self.virtualPillVerticalOffset = defaults.object(forKey: Keys.virtualPillVerticalOffset) as? Double ?? 6
         self.hideVirtualPillInFullscreen = defaults.object(forKey: Keys.hideVirtualPillInFullscreen) as? Bool ?? false

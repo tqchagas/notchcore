@@ -7,52 +7,60 @@ struct NotchSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 shellSettingsSection
                 homeCardsVisibilitySection
                 modulesToggleSection
 
                 ForEach(registry.settingsSections, id: \.id) { section in
                     section.makeSettingsView()
-                        .padding(12)
+                        .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(NotchTheme.cardSurface, in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous)
+                                .strokeBorder(NotchTheme.cardBorderGradient, lineWidth: 0.75)
+                        }
                 }
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 14)
         }
+        .clipped()
     }
 
     private var shellSettingsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Notch Shell & Geometry")
-                .font(.headline)
-                .foregroundStyle(.white)
+            NotchCardHeader("Notch Shell & Geometry", icon: "menubar.dock.rectangle", tint: NotchTheme.blue)
 
-            HStack {
-                Text("Panel Width: \(Int(registry.settings.expandedWidth))pt")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.8))
-                Slider(value: Binding(
-                    get: { registry.settings.expandedWidth },
-                    set: {
-                        registry.settings.expandedWidth = $0
-                        onRelayout()
-                    }
-                ), in: 680...960, step: 10)
+            HStack(spacing: 10) {
+                Text("Width: \(Int(registry.settings.expandedWidth))pt")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(NotchTheme.textSecondary)
+                    .frame(width: 96, alignment: .leading)
+                NotchCapsuleBar(
+                    value: (registry.settings.expandedWidth - 820) / (1080 - 820),
+                    tint: NotchTheme.blue,
+                    height: 5
+                ) { ratio in
+                    registry.settings.expandedWidth = (820 + ratio * (1080 - 820)).rounded()
+                    onRelayout()
+                }
             }
 
-            HStack {
-                Text("Panel Height: \(Int(registry.settings.expandedHeight))pt")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.8))
-                Slider(value: Binding(
-                    get: { registry.settings.expandedHeight },
-                    set: {
-                        registry.settings.expandedHeight = $0
-                        onRelayout()
-                    }
-                ), in: 280...560, step: 10)
+            HStack(spacing: 10) {
+                Text("Height: \(Int(registry.settings.expandedHeight))pt")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(NotchTheme.textSecondary)
+                    .frame(width: 96, alignment: .leading)
+                NotchCapsuleBar(
+                    value: (registry.settings.expandedHeight - 320) / (580 - 320),
+                    tint: NotchTheme.blue,
+                    height: 5
+                ) { ratio in
+                    registry.settings.expandedHeight = (320 + ratio * (580 - 320)).rounded()
+                    onRelayout()
+                }
             }
 
             Toggle("Hide from Screen Capture", isOn: Binding(
@@ -62,6 +70,8 @@ struct NotchSettingsView: View {
                     onRelayout()
                 }
             ))
+            .toggleStyle(.switch)
+            .controlSize(.small)
             .font(.callout)
             .foregroundStyle(.white.opacity(0.9))
 
@@ -69,25 +79,29 @@ struct NotchSettingsView: View {
                 get: { registry.settings.hoverToOpenEnabled },
                 set: { registry.settings.hoverToOpenEnabled = $0 }
             ))
+            .toggleStyle(.switch)
+            .controlSize(.small)
             .font(.callout)
             .foregroundStyle(.white.opacity(0.9))
         }
-        .padding(12)
-        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(14)
+        .background(NotchTheme.cardSurface, in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous)
+                .strokeBorder(NotchTheme.cardBorderGradient, lineWidth: 0.75)
+        }
     }
 
     private var homeCardsVisibilitySection: some View {
         let cardProviders = registry.modules.compactMap { $0 as? any HomeCardProvider }.sorted { $0.defaultCardOrder < $1.defaultCardOrder }
         return VStack(alignment: .leading, spacing: 8) {
-            Text("Home Dashboard Cards")
-                .font(.headline)
-                .foregroundStyle(.white)
+            NotchCardHeader("Home Dashboard Cards", icon: "square.grid.2x2", tint: NotchTheme.purple)
 
             ForEach(cardProviders, id: \.id) { provider in
                 HStack {
                     Image(systemName: provider.iconSystemName)
                         .frame(width: 20)
-                        .foregroundStyle(.white.opacity(0.75))
+                        .foregroundStyle(NotchTheme.textSecondary)
                     Text(provider.displayName)
                         .font(.callout)
                         .foregroundStyle(.white)
@@ -103,24 +117,28 @@ struct NotchSettingsView: View {
                         }
                     ))
                     .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
                 }
             }
         }
-        .padding(12)
-        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(14)
+        .background(NotchTheme.cardSurface, in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous)
+                .strokeBorder(NotchTheme.cardBorderGradient, lineWidth: 0.75)
+        }
     }
 
     private var modulesToggleSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Modules")
-                .font(.headline)
-                .foregroundStyle(.white)
+            NotchCardHeader("Modules", icon: "puzzlepiece.extension", tint: NotchTheme.green)
 
             ForEach(registry.modules, id: \.id) { module in
                 HStack {
                     Image(systemName: module.iconSystemName)
                         .frame(width: 20)
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(NotchTheme.textSecondary)
                     Text(module.displayName)
                         .font(.callout)
                         .foregroundStyle(.white)
@@ -135,10 +153,16 @@ struct NotchSettingsView: View {
                         }
                     ))
                     .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
                 }
             }
         }
-        .padding(12)
-        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(14)
+        .background(NotchTheme.cardSurface, in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous)
+                .strokeBorder(NotchTheme.cardBorderGradient, lineWidth: 0.75)
+        }
     }
 }

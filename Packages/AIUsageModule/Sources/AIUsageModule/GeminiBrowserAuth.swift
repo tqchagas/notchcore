@@ -228,6 +228,7 @@ public final class GeminiBrowserAuthManager {
             return false
         }
 
+        NotificationCenter.default.post(name: .notchCoreRequestCollapse, object: nil)
         NSWorkspace.shared.open(authURL)
 
         let callbackResult = await loopback.waitForCode(expectedState: stateToken, timeoutSeconds: 120)
