@@ -2,6 +2,7 @@ import AgentActivityModule
 import AIUsageModule
 import AppKit
 import ClipboardModule
+import CommandPaletteModule
 import DeviceBatteryModule
 import FaceUnlockModule
 import KeepAwakeModule
@@ -25,6 +26,12 @@ struct NotchCoreApp: App {
         MenuBarExtra(AppBranding.displayName, systemImage: "menubar.dock.rectangle") {
             Button("Toggle Notch Panel") {
                 appDelegate.windowController?.toggleExpanded()
+            }
+            Button("Open Command Palette (⌃⌥K)") {
+                appDelegate.windowController?.expand(tabID: "palette")
+            }
+            Button("Open Clipboard History (⌃⌥V)") {
+                appDelegate.windowController?.expand(tabID: "clipboard")
             }
             Button("Take Screenshot to Shelf") {
                 appDelegate.screenshotShelf?.captureInteractiveScreenshot()
@@ -91,8 +98,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let cameraMirror = CameraMirrorModule(permissions: registry.permissions)
         let faceUnlock = FaceUnlockModule(keychain: registry.keychain, permissions: registry.permissions)
 
+        let palette = CommandPaletteModule()
+        palette.onRequestCollapse = { [weak controller] in
+            controller?.collapse()
+        }
+        palette.clipboardSearchProvider = { [weak clipboard] query in
+            guard let clipboard else { return [] }
+            let lower = query.lowercased()
+            return clipboard.entries
+                .filter { $0.plainText.lowercased().contains(lower) || ($0.ocrText?.lowercased().contains(lower) ?? false) }
+                .prefix(4)
+                .map { entry in
+                    (title: entry.plainText, copy: { clipboard.copyEntry(entry) })
+                }
+        }
+        palette.actionsProvider = { [weak self, weak keepAwake, weak pomodoro, weak screenshotShelf, weak keyboardCleanLock, weak keyboardBacklight, weak aiUsage, weak controller] in
+            [
+                PaletteAction(id: "act-caffeine", title: "Toggle Keep Awake (Caffeine)", subtitle: keepAwake?.isActive == true ? "Currently Active" : "Prevent Mac sleep", iconSystemName: "cup.and.saucer.fill") {
+                    self?.toggleCaffeineFromMenuBar()
+                },
+                PaletteAction(id: "act-pomo", title: "Start 25m Focus Timer", subtitle: "Pomodoro session in the notch", iconSystemName: "timer") {
+                    pomodoro?.startPreset(minutes: 25, mode: .focus)
+                    controller?.collapse()
+                },
+                PaletteAction(id: "act-shot", title: "Capture Screenshot to Shelf", subtitle: "Select area & copy to clipboard", iconSystemName: "camera.viewfinder") {
+                    screenshotShelf?.captureInteractiveScreenshot()
+                },
+                PaletteAction(id: "act-clean-kbd", title: "Lock Keyboard for Cleaning", subtitle: "60s key lock (⌘⎋ unlocks)", iconSystemName: "keyboard.badge.eye") {
+                    keyboardCleanLock?.lockKeyboard(durationSeconds: 60, cleanScreen: false)
+                    controller?.collapse()
+                },
+                PaletteAction(id: "act-clean-screen", title: "Clean Screen Mode", subtitle: "Blackout all displays (⌘⎋ unlocks)", iconSystemName: "display") {
+                    keyboardCleanLock?.lockKeyboard(durationSeconds: 60, cleanScreen: true)
+                    controller?.collapse()
+                },
+                PaletteAction(id: "act-kbd-light", title: "Toggle Keyboard Backlight", subtitle: "Kill or restore keyboard illumination", iconSystemName: "light.max") {
+                    keyboardBacklight?.toggleKill()
+                },
+                PaletteAction(id: "act-ai-refresh", title: "Refresh AI Limits Now", subtitle: "Poll Claude, Codex, Gemini, Cursor & Copilot", iconSystemName: "sparkles") {
+                    Task { await aiUsage?.refreshNow() }
+                    controller?.expand(tabID: "ai")
+                },
+                PaletteAction(id: "act-tab-mirror", title: "Open Camera Mirror", subtitle: "Quick webcam appearance check", iconSystemName: "video.fill") {
+                    controller?.expand(tabID: "mirror")
+                },
+                PaletteAction(id: "act-tab-terminal", title: "Open Notch Terminal", subtitle: "Persistent zsh PTY session", iconSystemName: "apple.terminal") {
+                    controller?.expand(tabID: "terminal")
+                }
+            ]
+        }
+
         registry.register(nowPlaying)
         registry.register(aiUsage)
+        registry.register(palette)
         registry.register(pomodoro)
         registry.register(keepAwake)
         registry.register(agentActivity)

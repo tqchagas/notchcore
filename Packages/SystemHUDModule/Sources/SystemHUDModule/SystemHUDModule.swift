@@ -216,8 +216,10 @@ public final class SystemHUDModule: InteractiveOverlayProvider, SettingsSectionP
 
     private func showVolumeHUD(volume: Float, muted: Bool, deviceName: String) {
         let effective = muted ? 0 : volume
+        let lowerDev = deviceName.lowercased()
         let icon: String = {
             if muted || effective <= 0.001 { return "speaker.slash.fill" }
+            if lowerDev.contains("airpods") { return "airpodspro" }
             if effective < 0.34 { return "speaker.wave.1.fill" }
             if effective < 0.68 { return "speaker.wave.2.fill" }
             return "speaker.wave.3.fill"

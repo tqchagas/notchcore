@@ -9,6 +9,7 @@ struct NotchSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 shellSettingsSection
+                homeCardsVisibilitySection
                 modulesToggleSection
 
                 ForEach(registry.settingsSections, id: \.id) { section in
@@ -70,6 +71,40 @@ struct NotchSettingsView: View {
             ))
             .font(.callout)
             .foregroundStyle(.white.opacity(0.9))
+        }
+        .padding(12)
+        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private var homeCardsVisibilitySection: some View {
+        let cardProviders = registry.modules.compactMap { $0 as? any HomeCardProvider }.sorted { $0.defaultCardOrder < $1.defaultCardOrder }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Home Dashboard Cards")
+                .font(.headline)
+                .foregroundStyle(.white)
+
+            ForEach(cardProviders, id: \.id) { provider in
+                HStack {
+                    Image(systemName: provider.iconSystemName)
+                        .frame(width: 20)
+                        .foregroundStyle(.white.opacity(0.75))
+                    Text(provider.displayName)
+                        .font(.callout)
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { !registry.settings.hiddenHomeCards.contains(provider.id) },
+                        set: { visible in
+                            if visible {
+                                registry.settings.hiddenHomeCards.remove(provider.id)
+                            } else {
+                                registry.settings.hiddenHomeCards.insert(provider.id)
+                            }
+                        }
+                    ))
+                    .labelsHidden()
+                }
+            }
         }
         .padding(12)
         .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))

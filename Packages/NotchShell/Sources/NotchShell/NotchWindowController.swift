@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Combine
 import NotchCoreKit
 import SwiftUI
@@ -22,6 +23,8 @@ public final class NotchWindowController: NSObject {
     private var outsideClickMonitor: Any?
     private var keyMonitor: Any?
     private var screenObserver: NSObjectProtocol?
+    private var hotKeyRefs: [EventHotKeyRef] = []
+    private var hotKeyHandler: EventHandlerRef?
 
     public static let shadowHorizontalPadding: CGFloat = 24
     public static let shadowBottomPadding: CGFloat = 28
@@ -241,9 +244,90 @@ public final class NotchWindowController: NSObject {
                 self?.updateWindowFrame(animated: false)
             }
         }
+
+        registerGlobalHotKeys()
+    }
+
+    private func registerGlobalHotKeys() {
+        unregisterGlobalHotKeys()
+
+        var eventType = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+
+        InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, event, userInfo in
+                guard let event, let userInfo else { return noErr }
+                var hotKeyID = EventHotKeyID()
+                let status = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hotKeyID
+                )
+                guard status == noErr else { return noErr }
+                let controller = Unmanaged<NotchWindowController>.fromOpaque(userInfo).takeUnretainedValue()
+                let id = hotKeyID.id
+                Task { @MainActor in
+                    if id == 1 {
+                        if controller.viewModel.presentation == .expanded && controller.viewModel.selectedTabID == "palette" {
+                            controller.collapse()
+                        } else {
+                            controller.expand(tabID: "palette")
+                        }
+                    } else if id == 2 {
+                        if controller.viewModel.presentation == .expanded && controller.viewModel.selectedTabID == "clipboard" {
+                            controller.collapse()
+                        } else {
+                            controller.expand(tabID: "clipboard")
+                        }
+                    }
+                }
+                return noErr
+            },
+            1,
+            &eventType,
+            selfPtr,
+            &hotKeyHandler
+        )
+
+        let modifiers = UInt32(controlKey | optionKey)
+        // ⌃⌥K -> Command Palette (kVK_ANSI_K = 0x28)
+        var paletteRef: EventHotKeyRef?
+        let paletteID = EventHotKeyID(signature: OSType(0x4E43484B), id: 1)
+        if RegisterEventHotKey(UInt32(kVK_ANSI_K), modifiers, paletteID, GetApplicationEventTarget(), 0, &paletteRef) == noErr,
+           let paletteRef {
+            hotKeyRefs.append(paletteRef)
+        }
+
+        // ⌃⌥V -> Clipboard History (kVK_ANSI_V = 0x09)
+        var clipRef: EventHotKeyRef?
+        let clipID = EventHotKeyID(signature: OSType(0x4E43484B), id: 2)
+        if RegisterEventHotKey(UInt32(kVK_ANSI_V), modifiers, clipID, GetApplicationEventTarget(), 0, &clipRef) == noErr,
+           let clipRef {
+            hotKeyRefs.append(clipRef)
+        }
+    }
+
+    private func unregisterGlobalHotKeys() {
+        for ref in hotKeyRefs {
+            UnregisterEventHotKey(ref)
+        }
+        hotKeyRefs.removeAll()
+        if let handler = hotKeyHandler {
+            RemoveEventHandler(handler)
+            hotKeyHandler = nil
+        }
     }
 
     private func removeMonitors() {
+        unregisterGlobalHotKeys()
         if let outsideClickMonitor {
             NSEvent.removeMonitor(outsideClickMonitor)
             self.outsideClickMonitor = nil

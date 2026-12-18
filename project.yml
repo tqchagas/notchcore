@@ -38,6 +38,8 @@ packages:
     path: Packages/UtilitiesModule
   ScreenshotShelfModule:
     path: Packages/ScreenshotShelfModule
+  CommandPaletteModule:
+    path: Packages/CommandPaletteModule
 
 settings:
   base:
@@ -88,6 +90,7 @@ targets:
       - package: KeepAwakeModule
       - package: UtilitiesModule
       - package: ScreenshotShelfModule
+      - package: CommandPaletteModule
       - target: notchcore-hook
         embed: true
         copy:
