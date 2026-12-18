@@ -56,33 +56,6 @@ struct AIUsageModuleTests {
         #expect(parsedLocal?.secondary?.usedPercent == 93.0)
     }
 
-    @Test("GeminiUsageProvider parses Cloud Code retrieveUserQuota buckets")
-    func geminiQuotaBucketsParsing() {
-        let json = Data(#"{"buckets":[{"modelId":"gemini-2.5-pro","remainingFraction":0.18,"resetTime":"2026-12-19T00:00:00Z"},{"modelId":"gemini-2.5-flash","remainingFraction":0.75,"resetTime":"2026-12-19T00:00:00Z"}]}"#.utf8)
-        let buckets = GeminiUsageProvider.parseQuotaResponse(json)
-        #expect(buckets.count == 2)
-        #expect(abs((buckets[0].usedRatio) - 0.82) < 0.001)
-        #expect(abs((buckets[1].usedRatio) - 0.25) < 0.001)
-    }
-
-    @Test("GeminiUsageTextParser extracts 5h and weekly quotas from gemini.google.com/usage text")
-    func geminiWebUsageTextParsing() {
-        let sample = """
-        Google AI Pro
-        5-hour session limit
-        34% used · resets in 2h 15m
-        Weekly quota
-        80% remaining · resets in 4d 10h
-        """
-        let snap = GeminiUsageTextParser.parse(pageText: sample)
-        #expect(snap?.planBadge == "AI Pro")
-        #expect(abs((snap?.primaryUsedRatio ?? 0) - 0.34) < 0.001)
-        #expect(snap?.primaryLabel == "5h window")
-        #expect(snap?.primaryResetText == "2h 15m")
-        #expect(abs((snap?.secondaryUsedRatio ?? 0) - 0.20) < 0.001)
-        #expect(snap?.secondaryLabel == "Weekly quota")
-    }
-
     @Test("AntigravityUsageParser parses official agy usage --json output")
     func antigravityCLIUsageParsing() throws {
         let json = Data(#"""

@@ -156,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 PaletteAction(id: "act-kbd-light", title: "Toggle Keyboard Backlight", subtitle: "Kill or restore keyboard illumination", iconSystemName: "light.max") {
                     keyboardBacklight?.toggleKill()
                 },
-                PaletteAction(id: "act-ai-refresh", title: "Refresh AI Limits Now", subtitle: "Poll Claude, Codex, Gemini, Cursor & Copilot", iconSystemName: "sparkles") {
+                PaletteAction(id: "act-ai-refresh", title: "Refresh AI Limits Now", subtitle: "Poll Antigravity, Codex, Claude, Cursor & Copilot", iconSystemName: "sparkles") {
                     Task { await aiUsage?.refreshNow() }
                     controller?.expand(tabID: "ai")
                 },

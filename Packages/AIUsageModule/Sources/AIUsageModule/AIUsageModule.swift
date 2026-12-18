@@ -35,7 +35,6 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
         }
     }
     public var playAlertSound: Bool = true
-    public let geminiBrowserAuth: GeminiBrowserAuthManager
 
     private let settings: SettingsStore
     private let keychain: KeychainStore
@@ -51,7 +50,6 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
     public init(settings: SettingsStore, keychain: KeychainStore) {
         self.settings = settings
         self.keychain = keychain
-        self.geminiBrowserAuth = GeminiBrowserAuthManager(keychain: keychain)
         self.pinTopProviderOnPill = UserDefaults.standard.bool(forKey: "notchcore.ai.pinTopProviderOnPill")
         let act = AsyncStream.makeStream(of: [LiveActivityItem].self)
         self.activitiesStream = act.stream
@@ -71,7 +69,6 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
             sessionsDir: home.appendingPathComponent(".codex/sessions"),
             authFileURL: home.appendingPathComponent(".codex/auth.json")
         )
-        let gemini = GeminiUsageProvider(keychain: keychain, browserAuth: geminiBrowserAuth)
         let cursor = CursorUsageProvider(keychain: keychain)
         let copilot = CopilotUsageProvider(keychain: keychain)
 
@@ -79,7 +76,6 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
             "antigravity": antigravity,
             "claude": claude,
             "codex": codex,
-            "gemini": gemini,
             "cursor": cursor,
             "copilot": copilot
         ]
@@ -499,83 +495,34 @@ private struct AIUsageSettingsView: View {
     let keychain: KeychainStore
     let onReload: () -> Void
 
-    @State private var geminiOAuthClientID = UserDefaults.standard.string(forKey: "notchcore.gemini.oauthClientID") ?? ""
-    @State private var geminiToken = ""
     @State private var cursorToken = ""
     @State private var copilotToken = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("AI Usage & Limit Alerts (70% / 85% / 95%)")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                Spacer()
+            NotchCardHeader("AI Usage & Limit Alerts (70% / 85% / 95%)", icon: "sparkles", tint: NotchTheme.purple) {
                 Button("Test Alert") {
                     module.triggerTestLimitAlert()
                 }
-                .controlSize(.small)
+                .buttonStyle(NotchPillButtonStyle())
             }
 
             Toggle("Play chime when crossing AI limit tier", isOn: $module.playAlertSound)
-                .font(.callout)
-                .foregroundStyle(.white.opacity(0.9))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.system(size: 12))
+                .foregroundStyle(NotchTheme.textPrimary)
 
             Toggle("Always show top AI meter on collapsed pill (even < 85%)", isOn: $module.pinTopProviderOnPill)
-                .font(.callout)
-                .foregroundStyle(.white.opacity(0.9))
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Label("Google Gemini (Default Browser Auth)", systemImage: "sparkle")
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(.white)
-                    Spacer()
-                    Button("Open Usage") {
-                        module.geminiBrowserAuth.openUsageInDefaultBrowser()
-                    }
-                    .controlSize(.small)
-                    Button("Get API Key") {
-                        module.geminiBrowserAuth.openAIStudioInDefaultBrowser()
-                    }
-                    .controlSize(.small)
-                    if module.geminiBrowserAuth.hasStoredCredentials {
-                        Button("Disconnect") {
-                            module.geminiBrowserAuth.disconnect()
-                            onReload()
-                        }
-                        .controlSize(.small)
-                    }
-                }
-
-                HStack {
-                    TextField("Google OAuth Client ID (for browser PKCE)", text: $geminiOAuthClientID)
-                        .textFieldStyle(.roundedBorder)
-                    Button(module.geminiBrowserAuth.isAuthorizing ? "Waiting…" : "Authorize in Browser") {
-                        UserDefaults.standard.set(geminiOAuthClientID, forKey: "notchcore.gemini.oauthClientID")
-                        Task {
-                            let ok = await module.geminiBrowserAuth.authorizeInDefaultBrowser(clientID: geminiOAuthClientID)
-                            if ok { onReload() }
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(module.geminiBrowserAuth.isAuthorizing || geminiOAuthClientID.isEmpty)
-                }
-
-                if let msg = module.geminiBrowserAuth.authStatusMessage {
-                    Text(msg)
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.7))
-                }
-            }
-            .padding(8)
-            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.system(size: 12))
+                .foregroundStyle(NotchTheme.textPrimary)
 
             ForEach(settings.aiProviderOrder, id: \.self) { pid in
                 HStack {
                     Text(pid.capitalized)
-                        .font(.callout)
+                        .font(.system(size: 12))
                         .foregroundStyle(.white)
                     Spacer()
                     Toggle("", isOn: Binding(
@@ -590,40 +537,51 @@ private struct AIUsageSettingsView: View {
                         }
                     ))
                     .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
                 }
             }
 
-            HStack {
-                SecureField("Google Gemini API Key (AIza...) or Browser Cookie", text: $geminiToken)
-                    .textFieldStyle(.roundedBorder)
-                Button("Save") {
-                    try? module.geminiBrowserAuth.saveManualCredential(geminiToken)
-                    geminiToken = ""
-                    onReload()
-                }
-                .controlSize(.small)
-            }
-
-            HStack {
+            HStack(spacing: 8) {
                 SecureField("Cursor Token (optional)", text: $cursorToken)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
+                    }
                 Button("Save") {
                     try? keychain.setString(cursorToken, account: "ai.cursor.token")
                     cursorToken = ""
                     onReload()
                 }
-                .controlSize(.small)
+                .disabled(cursorToken.isEmpty)
+                .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.blue, isProminent: !cursorToken.isEmpty))
             }
 
-            HStack {
+            HStack(spacing: 8) {
                 SecureField("GitHub Copilot Token (optional)", text: $copilotToken)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
+                    }
                 Button("Save") {
                     try? keychain.setString(copilotToken, account: "ai.copilot.token")
                     copilotToken = ""
                     onReload()
                 }
-                .controlSize(.small)
+                .disabled(copilotToken.isEmpty)
+                .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.blue, isProminent: !copilotToken.isEmpty))
             }
         }
     }

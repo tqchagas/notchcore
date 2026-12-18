@@ -16,7 +16,7 @@
 
 **NotchCore** transforms the MacBook hardware notch — or a floating virtual pill on external displays and non-notch Macs — into a fast, zero-bloat productivity hub built specifically for developers and power users.
 
-It combines **iOS-grade Dynamic Island fluid physics**, a **multi-agent AI command center** (Google Antigravity, Claude Code, OpenAI Codex, Gemini, Cursor, and GitHub Copilot), **Raycast-inspired daily utilities** (Quick Math, Quicklinks, Clipboard Carousel with on-device OCR, Process Killer), and **macOS hardware controls** (Tahoe Volume HUD replacement, AirPods manager, Keep Awake, Keyboard Backlight, and Cleaning Lock) into a single native Apple Silicon app.
+It combines **iOS-grade Dynamic Island fluid physics**, a **multi-agent AI command center** (Google Antigravity, Claude Code, OpenAI Codex, Cursor, and GitHub Copilot), **Raycast-inspired daily utilities** (Quick Math, Quicklinks, Clipboard Carousel with on-device OCR, Process Killer), and **macOS hardware controls** (Tahoe Volume HUD replacement, AirPods manager, Keep Awake, Keyboard Backlight, and Cleaning Lock) into a single native Apple Silicon app.
 
 ---
 
@@ -49,7 +49,7 @@ Monitor every AI coding session and rate-limit window without switching windows 
   - Shows an **amber attention badge** on the floating dock's `Agents` icon whenever any agent is blocked on approval or waiting for your reply.
   - Displays live `5h` / `7d` quota pills right in the `Agents` top-right header.
 - **Multi-Provider AI Usage Tracker & 3-Zone Proactive Alerts:**
-  - Supports **Antigravity**, **OpenAI Codex** (live `wham/usage` 5h/7d windows + local rollout JSONL fallback), **Claude Code** (incremental JSONL tailer + cost calculation), **Google Gemini** (default-browser RFC 8252 PKCE OAuth / AI Studio API key), **Cursor**, and **GitHub Copilot**.
+  - Supports **Antigravity** (live `agy usage --json` Gemini Models & 3P pools), **OpenAI Codex** (live `wham/usage` 5h/7d windows + local rollout JSONL fallback), **Claude Code** (incremental JSONL tailer + cost calculation), **Cursor**, and **GitHub Copilot**.
   - **Smart 3-Zone Alert Rules:**
     - `0–69%` **Calm:** Silent (optional toggle to pin your top provider to the collapsed pill).
     - `70–84%` **Heads-up:** Transient amber drop-down toast + optional chime (no persistent pill clutter).
@@ -119,7 +119,7 @@ NotchCore.app (App/NotchCoreApp.swift)
 ├── NotchCoreKit           # Module protocols, LiveActivityCoordinator, LocalIPCBroker, Design System, Keychain, Settings
 ├── Helpers/notchcore-hook # Lightweight Unix-socket CLI bridge for Antigravity, Claude Code, Codex & zsh hooks
 └── Feature Packages (16 isolated local SwiftPM modules)
-    ├── AIUsageModule         (Antigravity agy usage, Codex wham/usage, Claude JSONL, Gemini, Cursor, Copilot)
+    ├── AIUsageModule         (Antigravity agy usage, Codex wham/usage, Claude JSONL, Cursor, Copilot)
     ├── AgentActivityModule   (Multi-session Agents hub, hooks installers, Allow/Deny IPC overlays)
     ├── ShellActivityModule   (Opt-in ~/.zshrc preexec/precmd hook)
     ├── TerminalModule        (Persistent multi-session SwiftTerm PTY)
