@@ -414,6 +414,257 @@ public final class CodexUsageProvider: AIUsageProvider {
 }
 
 @MainActor
+public final class GeminiUsageProvider: AIUsageProvider {
+    public let providerID = "gemini"
+    public let displayName = "Google Gemini"
+
+    public struct QuotaBucket: Equatable, Sendable {
+        public let modelID: String
+        public let remainingFraction: Double
+        public let resetTime: Date?
+
+        public var usedRatio: Double {
+            min(1.0, max(0.0, 1.0 - remainingFraction))
+        }
+
+        public init(modelID: String, remainingFraction: Double, resetTime: Date?) {
+            self.modelID = modelID
+            self.remainingFraction = min(1.0, max(0.0, remainingFraction))
+            self.resetTime = resetTime
+        }
+    }
+
+    private let keychain: KeychainStore
+    private let oauthCredsURL: URL
+    private let accountsURL: URL
+
+    public init(
+        keychain: KeychainStore,
+        oauthCredsURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/oauth_creds.json"),
+        accountsURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/google_accounts.json")
+    ) {
+        self.keychain = keychain
+        self.oauthCredsURL = oauthCredsURL
+        self.accountsURL = accountsURL
+    }
+
+    public func refresh(now: Date = Date()) async -> AIProviderSnapshot {
+        let manualToken = try? keychain.getString(account: "ai.gemini.token")
+        let creds = readOAuthCreds()
+        let token = (manualToken?.isEmpty == false ? manualToken : nil) ?? creds?.accessToken
+
+        guard let token, !token.isEmpty else {
+            return AIProviderSnapshot(
+                id: providerID,
+                displayName: displayName,
+                iconSystemName: "sparkle",
+                windowUsedRatio: 0,
+                windowLabel: "Pro quota",
+                tokensToday: 0,
+                costTodayUSD: 0,
+                statusNote: "Sign in via 'gemini' CLI or save OAuth token in Settings"
+            )
+        }
+
+        // 1. Discover project + tier via loadCodeAssist
+        let assist = await fetchLoadCodeAssist(accessToken: token)
+
+        // 2. Fetch live quota buckets via retrieveUserQuota
+        let quotaResult = await fetchQuotaBuckets(accessToken: token, projectID: assist?.projectID)
+        switch quotaResult {
+        case .success(let buckets):
+            return buildSnapshot(buckets: buckets, tierLabel: assist?.tierLabel, now: now)
+        case .unauthorized:
+            let account = readActiveAccountEmail()
+            let acctSuffix = account.map { " (\($0))" } ?? ""
+            return AIProviderSnapshot(
+                id: providerID,
+                displayName: displayName,
+                iconSystemName: "sparkle",
+                planBadge: assist?.tierLabel,
+                windowUsedRatio: 0,
+                windowLabel: "Pro quota",
+                tokensToday: 0,
+                costTodayUSD: 0,
+                statusNote: "OAuth expired\(acctSuffix) — run 'gemini' to refresh or paste token"
+            )
+        case .failed(let msg):
+            return AIProviderSnapshot(
+                id: providerID,
+                displayName: displayName,
+                iconSystemName: "sparkle",
+                planBadge: assist?.tierLabel,
+                windowUsedRatio: 0,
+                windowLabel: "Pro quota",
+                tokensToday: 0,
+                costTodayUSD: 0,
+                statusNote: msg
+            )
+        }
+    }
+
+    public func recentDailySeries(now: Date) -> [DailyTokenPoint] { [] }
+
+    nonisolated public static func parseQuotaResponse(_ data: Data) -> [QuotaBucket] {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawBuckets = json["buckets"] as? [[String: Any]] else {
+            return []
+        }
+
+        return rawBuckets.compactMap { b in
+            guard let model = b["modelId"] as? String else { return nil }
+            let remaining = (b["remainingFraction"] as? Double)
+                ?? (b["remainingFraction"] as? NSNumber)?.doubleValue
+                ?? 1.0
+            let resetStr = b["resetTime"] as? String
+            let resetDate = resetStr.flatMap { str -> Date? in
+                if let d = try? Date(str, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true).timeZone(separator: .colon)) {
+                    return d
+                }
+                return try? Date(str, strategy: .iso8601)
+            }
+            return QuotaBucket(modelID: model, remainingFraction: remaining, resetTime: resetDate)
+        }
+    }
+
+    private enum QuotaFetchOutcome {
+        case success([QuotaBucket])
+        case unauthorized
+        case failed(String)
+    }
+
+    private func fetchLoadCodeAssist(accessToken: String) async -> (projectID: String?, tierLabel: String?)? {
+        guard let url = URL(string: "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist") else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 5
+        req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "metadata": [
+                "ideType": "IDE_UNSPECIFIED",
+                "platform": "PLATFORM_UNSPECIFIED",
+                "pluginType": "GEMINI"
+            ]
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+
+        let project = json["cloudaicompanionProject"] as? String
+        let currentTier = (json["currentTier"] as? [String: Any])?["name"] as? String
+            ?? (json["currentTier"] as? [String: Any])?["id"] as? String
+        let badge: String? = currentTier.map { raw in
+            let lower = raw.lowercased()
+            if lower.contains("ultra") { return "Ultra" }
+            if lower.contains("pro") || lower.contains("standard") { return "Pro" }
+            if lower.contains("free") { return "Free" }
+            return raw
+        }
+        return (project, badge)
+    }
+
+    private func fetchQuotaBuckets(accessToken: String, projectID: String?) async -> QuotaFetchOutcome {
+        guard let url = URL(string: "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota") else {
+            return .failed("Invalid endpoint")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 5
+        req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var body: [String: Any] = [:]
+        if let projectID, !projectID.isEmpty {
+            body["project"] = projectID
+        }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse else { return .failed("Network error") }
+            if http.statusCode == 401 || http.statusCode == 403 {
+                return .unauthorized
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                return .failed("HTTP \(http.statusCode)")
+            }
+            return .success(Self.parseQuotaResponse(data))
+        } catch {
+            return .failed("Offline / network error")
+        }
+    }
+
+    private func buildSnapshot(buckets: [QuotaBucket], tierLabel: String?, now: Date) -> AIProviderSnapshot {
+        let proBuckets = buckets.filter { $0.modelID.lowercased().contains("pro") }
+        let flashBuckets = buckets.filter { $0.modelID.lowercased().contains("flash") }
+
+        let primaryBucket = proBuckets.max(by: { $0.usedRatio < $1.usedRatio })
+            ?? buckets.max(by: { $0.usedRatio < $1.usedRatio })
+        let secondaryBucket = flashBuckets.max(by: { $0.usedRatio < $1.usedRatio })
+
+        let primaryLabel = primaryBucket.map { prettyModelLabel($0.modelID) } ?? "Pro quota"
+        let secondaryLabel = secondaryBucket.map { prettyModelLabel($0.modelID) }
+
+        return AIProviderSnapshot(
+            id: providerID,
+            displayName: displayName,
+            iconSystemName: "sparkle",
+            planBadge: tierLabel,
+            windowUsedRatio: primaryBucket?.usedRatio ?? 0,
+            windowLabel: primaryLabel,
+            resetCountdownText: formatCountdown(to: primaryBucket?.resetTime, now: now),
+            secondaryWindowUsedRatio: secondaryBucket?.usedRatio,
+            secondaryWindowLabel: secondaryLabel,
+            secondaryResetCountdownText: formatCountdown(to: secondaryBucket?.resetTime, now: now),
+            tokensToday: 0,
+            costTodayUSD: 0,
+            statusNote: buckets.isEmpty ? "Connected (no active quota buckets)" : nil
+        )
+    }
+
+    private func prettyModelLabel(_ modelID: String) -> String {
+        let lower = modelID.lowercased()
+        if lower.contains("pro") { return "Pro quota" }
+        if lower.contains("flash") { return "Flash quota" }
+        return modelID
+    }
+
+    private func formatCountdown(to target: Date?, now: Date) -> String? {
+        guard let target else { return nil }
+        let remaining = target.timeIntervalSince(now)
+        guard remaining > 0 else { return nil }
+        let mins = Int(remaining / 60)
+        let hours = mins / 60
+        let remMins = mins % 60
+        return hours > 0 ? "\(hours)h \(remMins)m" : "\(max(1, remMins))m"
+    }
+
+    private func readOAuthCreds() -> (accessToken: String, expiryMs: Double?)? {
+        guard let data = try? Data(contentsOf: oauthCredsURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let token = json["access_token"] as? String else {
+            return nil
+        }
+        let expiry = (json["expiry_date"] as? Double) ?? (json["expiry_date"] as? Int).map(Double.init)
+        return (token, expiry)
+    }
+
+    private func readActiveAccountEmail() -> String? {
+        guard let data = try? Data(contentsOf: accountsURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let active = json["active"] as? String, !active.isEmpty else {
+            return nil
+        }
+        return active
+    }
+}
+
+@MainActor
 public final class CursorUsageProvider: AIUsageProvider {
     public let providerID = "cursor"
     public let displayName = "Cursor"

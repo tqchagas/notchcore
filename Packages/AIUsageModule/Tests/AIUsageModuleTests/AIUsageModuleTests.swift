@@ -55,4 +55,13 @@ struct AIUsageModuleTests {
         #expect(parsedLocal?.primary?.usedPercent == 4.0)
         #expect(parsedLocal?.secondary?.usedPercent == 93.0)
     }
+
+    @Test("GeminiUsageProvider parses Cloud Code retrieveUserQuota buckets")
+    func geminiQuotaBucketsParsing() {
+        let json = Data(#"{"buckets":[{"modelId":"gemini-2.5-pro","remainingFraction":0.18,"resetTime":"2026-12-19T00:00:00Z"},{"modelId":"gemini-2.5-flash","remainingFraction":0.75,"resetTime":"2026-12-19T00:00:00Z"}]}"#.utf8)
+        let buckets = GeminiUsageProvider.parseQuotaResponse(json)
+        #expect(buckets.count == 2)
+        #expect(abs((buckets[0].usedRatio) - 0.82) < 0.001)
+        #expect(abs((buckets[1].usedRatio) - 0.25) < 0.001)
+    }
 }

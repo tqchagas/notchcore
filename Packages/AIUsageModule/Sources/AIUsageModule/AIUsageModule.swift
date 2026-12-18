@@ -1,3 +1,4 @@
+import AppKit
 import Charts
 import Foundation
 import NotchCoreKit
@@ -21,7 +22,8 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
 
     public private(set) var snapshots: [AIProviderSnapshot] = []
     public private(set) var dailySeries: [DailyTokenPoint] = []
-    public var warningThresholdRatio: Double = 0.80
+    public var alertTiers: [Double] = [0.70, 0.85, 0.95]
+    public var playAlertSound: Bool = true
 
     private let settings: SettingsStore
     private let keychain: KeychainStore
@@ -32,7 +34,7 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
     @ObservationIgnored public let activitiesStream: AsyncStream<[LiveActivityItem]>
     @ObservationIgnored private var toastContinuation: AsyncStream<NotchToast>.Continuation?
     @ObservationIgnored public let toastStream: AsyncStream<NotchToast>
-    @ObservationIgnored private var alertedProviders: Set<String> = []
+    @ObservationIgnored private var lastAlertedTierByKey: [String: Double] = [:]
 
     public init(settings: SettingsStore, keychain: KeychainStore) {
         self.settings = settings
@@ -54,12 +56,14 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
             sessionsDir: home.appendingPathComponent(".codex/sessions"),
             authFileURL: home.appendingPathComponent(".codex/auth.json")
         )
+        let gemini = GeminiUsageProvider(keychain: keychain)
         let cursor = CursorUsageProvider(keychain: keychain)
         let copilot = CopilotUsageProvider(keychain: keychain)
 
         self.providers = [
             "claude": claude,
             "codex": codex,
+            "gemini": gemini,
             "cursor": cursor,
             "copilot": copilot
         ]
@@ -99,34 +103,92 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
             dailySeries = claude.recentDailySeries(now: now)
         }
 
-        let alerts: [LiveActivityItem] = snapshots.compactMap { snap in
-            guard snap.windowUsedRatio >= warningThresholdRatio else {
-                alertedProviders.remove(snap.id)
-                return nil
-            }
-            let pct = Int(round(snap.windowUsedRatio * 100))
-            if !alertedProviders.contains(snap.id) {
-                alertedProviders.insert(snap.id)
-                toastContinuation?.yield(NotchToast(
-                    title: "\(snap.displayName) — \(pct)% used",
-                    subtitle: "\(snap.windowLabel) almost reached — tap to view",
-                    iconSystemName: "gauge.with.dots.needle.67percent",
-                    accentColorName: pct >= 95 ? "red" : "orange",
-                    targetTabID: "ai",
-                    duration: 4.0
-                ))
-            }
-            return LiveActivityItem(
-                id: "ai-limit-\(snap.id)",
-                moduleID: id,
-                title: "\(snap.displayName) \(pct)%",
-                subtitle: snap.resetCountdownText,
-                iconSystemName: "exclamationmark.triangle.fill",
-                accentColorName: pct >= 95 ? "red" : "orange",
-                priority: .alert
+        var alerts: [LiveActivityItem] = []
+        let minTier = alertTiers.min() ?? 0.70
+
+        for snap in snapshots {
+            evaluateWindowAlert(
+                key: "\(snap.id)-primary",
+                providerName: snap.displayName,
+                windowLabel: snap.windowLabel,
+                ratio: snap.windowUsedRatio,
+                resetText: snap.resetCountdownText,
+                minTier: minTier,
+                alerts: &alerts
             )
+            if let secRatio = snap.secondaryWindowUsedRatio {
+                evaluateWindowAlert(
+                    key: "\(snap.id)-secondary",
+                    providerName: snap.displayName,
+                    windowLabel: snap.secondaryWindowLabel ?? "7d window",
+                    ratio: secRatio,
+                    resetText: snap.secondaryResetCountdownText,
+                    minTier: minTier,
+                    alerts: &alerts
+                )
+            }
         }
         activitiesContinuation?.yield(alerts)
+    }
+
+    public func triggerTestLimitAlert() {
+        let sample = snapshots.first
+        let name = sample?.displayName ?? "Codex"
+        let pct = max(82, Int(round((sample?.windowUsedRatio ?? 0.82) * 100)))
+        if playAlertSound {
+            NSSound(named: "Glass")?.play()
+        }
+        toastContinuation?.yield(NotchToast(
+            title: "\(name) — \(pct)% used",
+            subtitle: "Limit threshold reached — tap to view",
+            iconSystemName: "gauge.with.dots.needle.67percent",
+            accentColorName: pct >= 95 ? "red" : "orange",
+            targetTabID: "ai",
+            duration: 4.5
+        ))
+    }
+
+    private func evaluateWindowAlert(
+        key: String,
+        providerName: String,
+        windowLabel: String,
+        ratio: Double,
+        resetText: String?,
+        minTier: Double,
+        alerts: inout [LiveActivityItem]
+    ) {
+        guard ratio >= minTier else {
+            lastAlertedTierByKey.removeValue(forKey: key)
+            return
+        }
+        let highestCrossed = alertTiers.filter { ratio >= $0 }.max() ?? minTier
+        let pct = Int(round(ratio * 100))
+
+        if (lastAlertedTierByKey[key] ?? 0) < highestCrossed {
+            lastAlertedTierByKey[key] = highestCrossed
+            if playAlertSound {
+                NSSound(named: pct >= 95 ? "Basso" : "Glass")?.play()
+            }
+            let resetPart = resetText.map { " · resets in \($0)" } ?? ""
+            toastContinuation?.yield(NotchToast(
+                title: "\(providerName) — \(pct)% used",
+                subtitle: "\(windowLabel)\(resetPart) — tap to view",
+                iconSystemName: "gauge.with.dots.needle.67percent",
+                accentColorName: pct >= 95 ? "red" : "orange",
+                targetTabID: "ai",
+                duration: 4.5
+            ))
+        }
+
+        alerts.append(LiveActivityItem(
+            id: "ai-limit-\(key)",
+            moduleID: id,
+            title: "\(providerName) \(pct)%",
+            subtitle: resetText,
+            iconSystemName: "exclamationmark.triangle.fill",
+            accentColorName: pct >= 95 ? "red" : "orange",
+            priority: .alert
+        ))
     }
 
     public func makeHomeCardView() -> AnyView {
@@ -138,7 +200,7 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
     }
 
     public func makeSettingsView() -> AnyView {
-        AnyView(AIUsageSettingsView(settings: settings, keychain: keychain, onReload: { [weak self] in
+        AnyView(AIUsageSettingsView(module: self, settings: settings, keychain: keychain, onReload: { [weak self] in
             Task { await self?.refreshNow() }
         }))
     }
@@ -310,18 +372,31 @@ private struct AIUsageSectionView: View {
 }
 
 private struct AIUsageSettingsView: View {
+    @Bindable var module: AIUsageModule
     @Bindable var settings: SettingsStore
     let keychain: KeychainStore
     let onReload: () -> Void
 
+    @State private var geminiToken = ""
     @State private var cursorToken = ""
     @State private var copilotToken = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("AI Usage Providers")
-                .font(.headline)
-                .foregroundStyle(.white)
+            HStack {
+                Text("AI Usage & Limit Alerts (70% / 85% / 95%)")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Spacer()
+                Button("Test Alert") {
+                    module.triggerTestLimitAlert()
+                }
+                .controlSize(.small)
+            }
+
+            Toggle("Play chime when crossing AI limit tier", isOn: $module.playAlertSound)
+                .font(.callout)
+                .foregroundStyle(.white.opacity(0.9))
 
             ForEach(settings.aiProviderOrder, id: \.self) { pid in
                 HStack {
@@ -345,10 +420,22 @@ private struct AIUsageSettingsView: View {
             }
 
             HStack {
+                SecureField("Google Gemini OAuth Token (optional override)", text: $geminiToken)
+                    .textFieldStyle(.roundedBorder)
+                Button("Save") {
+                    try? keychain.setString(geminiToken, account: "ai.gemini.token")
+                    geminiToken = ""
+                    onReload()
+                }
+                .controlSize(.small)
+            }
+
+            HStack {
                 SecureField("Cursor Token (optional)", text: $cursorToken)
                     .textFieldStyle(.roundedBorder)
                 Button("Save") {
                     try? keychain.setString(cursorToken, account: "ai.cursor.token")
+                    cursorToken = ""
                     onReload()
                 }
                 .controlSize(.small)
@@ -359,6 +446,7 @@ private struct AIUsageSettingsView: View {
                     .textFieldStyle(.roundedBorder)
                 Button("Save") {
                     try? keychain.setString(copilotToken, account: "ai.copilot.token")
+                    copilotToken = ""
                     onReload()
                 }
                 .controlSize(.small)

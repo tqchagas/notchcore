@@ -2,12 +2,16 @@ import AgentActivityModule
 import AIUsageModule
 import AppKit
 import ClipboardModule
+import DeviceBatteryModule
 import FaceUnlockModule
 import NotchCoreKit
 import NotchShell
 import NowPlayingModule
+import PomodoroModule
 import ShellActivityModule
 import SwiftUI
+import SystemHUDModule
+import SystemStatsModule
 import TerminalModule
 
 @main
@@ -41,8 +45,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let nowPlaying = NowPlayingModule()
         let aiUsage = AIUsageModule(settings: registry.settings, keychain: registry.keychain)
+        let pomodoro = PomodoroModule()
         let agentActivity = AgentActivityModule(ipcBroker: registry.ipcBroker)
+        let deviceBattery = DeviceBatteryModule()
+        let systemStats = SystemStatsModule()
         let shellActivity = ShellActivityModule(ipcBroker: registry.ipcBroker)
+        let systemHUD = SystemHUDModule()
         let terminal = TerminalModule()
         let clipboard = ClipboardModule()
         clipboard.onRequestCollapseAndRestoreApp = { [weak controller] in
@@ -53,8 +61,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         registry.register(nowPlaying)
         registry.register(aiUsage)
+        registry.register(pomodoro)
         registry.register(agentActivity)
+        registry.register(deviceBattery)
+        registry.register(systemStats)
         registry.register(shellActivity)
+        registry.register(systemHUD)
         registry.register(terminal)
         registry.register(clipboard)
         registry.register(faceUnlock)

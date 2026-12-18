@@ -24,6 +24,14 @@ packages:
     path: Packages/ClipboardModule
   FaceUnlockModule:
     path: Packages/FaceUnlockModule
+  SystemStatsModule:
+    path: Packages/SystemStatsModule
+  PomodoroModule:
+    path: Packages/PomodoroModule
+  SystemHUDModule:
+    path: Packages/SystemHUDModule
+  DeviceBatteryModule:
+    path: Packages/DeviceBatteryModule
 
 settings:
   base:
@@ -67,6 +75,10 @@ targets:
       - package: NowPlayingModule
       - package: ClipboardModule
       - package: FaceUnlockModule
+      - package: SystemStatsModule
+      - package: PomodoroModule
+      - package: SystemHUDModule
+      - package: DeviceBatteryModule
       - target: notchcore-hook
         embed: true
         copy:

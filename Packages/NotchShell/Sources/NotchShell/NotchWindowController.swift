@@ -113,16 +113,16 @@ public final class NotchWindowController: NSObject {
         let metrics = NotchGeometry.metrics(for: screen, settings: settings)
         viewModel.displayMetrics = metrics
 
-        let hasOverlay = viewModel.registry.liveActivities.activeOverlay != nil
         let hasToast = viewModel.registry.liveActivities.activeToast != nil
         let targetSize: CGSize
-        if hasOverlay && viewModel.presentation != .expanded {
+        if let overlay = viewModel.registry.liveActivities.activeOverlay, viewModel.presentation != .expanded {
             let collapsed = NotchGeometry.collapsedSize(
                 metrics: metrics,
                 activityCount: viewModel.registry.liveActivities.visibleActivities.count
             )
-            let w = max(collapsed.width, 410) + Self.shadowHorizontalPadding * 2
-            let h = metrics.hardwareNotchHeight + 136 + Self.shadowBottomPadding
+            let isCompactHUD = overlay.id.hasPrefix("hud-")
+            let w = max(collapsed.width, isCompactHUD ? 360 : 410) + Self.shadowHorizontalPadding * 2
+            let h = metrics.hardwareNotchHeight + (isCompactHUD ? 48 : 136) + Self.shadowBottomPadding
             targetSize = CGSize(width: w, height: h)
         } else if hasToast && viewModel.presentation != .expanded {
             let w = max(metrics.hardwareNotchWidth + 190, 390) + Self.shadowHorizontalPadding * 2

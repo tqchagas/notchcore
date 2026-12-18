@@ -28,5 +28,7 @@
 	<string>NotchCore uses AppleEvents to control Spotify and Apple Music playback and volume.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>NotchCore uses the camera on-device for Face Unlock.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>NotchCore reads connected AirPods and Bluetooth accessory battery levels.</string>
 </dict>
 </plist>
