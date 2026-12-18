@@ -38,7 +38,7 @@ struct NotchSettingsView: View {
                         registry.settings.expandedWidth = $0
                         onRelayout()
                     }
-                ), in: 460...860, step: 10)
+                ), in: 680...960, step: 10)
             }
 
             HStack {

@@ -140,7 +140,7 @@ public final class NotchWindowController: NSObject {
                 let h = metrics.hardwareNotchHeight + 76 + Self.shadowBottomPadding
                 targetSize = CGSize(width: w, height: h)
             case .expanded:
-                let w = max(CGFloat(settings.expandedWidth), 680) + Self.shadowHorizontalPadding * 2
+                let w = max(CGFloat(settings.expandedWidth), 740) + Self.shadowHorizontalPadding * 2
                 let h = CGFloat(settings.expandedHeight) + Self.shadowBottomPadding
                 targetSize = CGSize(width: w, height: h)
             }

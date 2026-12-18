@@ -310,16 +310,19 @@ public struct NotchRootView: View {
 
     private var splitExpandedHeader: some View {
         HStack(spacing: 0) {
-            // LEFT OF CAMERA: sleek pill bar with active tab expanded & inactive icons
-            HStack(spacing: 4) {
-                headerTabItem(id: "home", title: "Home", icon: "house.fill")
-                headerTabItem(id: "ai", title: "AI", icon: "sparkles")
+            // LEFT OF CAMERA: single-line pill bar with active tab expanded & inactive icons
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    headerTabItem(id: "home", title: "Home", icon: "house.fill")
+                    headerTabItem(id: "ai", title: "AI", icon: "sparkles")
 
-                ForEach(viewModel.registry.tabs, id: \.tabID) { tab in
-                    headerTabItem(id: tab.tabID, title: tab.tabTitle, icon: tab.tabIcon)
+                    ForEach(viewModel.registry.tabs, id: \.tabID) { tab in
+                        headerTabItem(id: tab.tabID, title: tab.tabTitle, icon: tab.tabIcon)
+                    }
                 }
+                .padding(3)
             }
-            .padding(3)
+            .fixedSize(horizontal: false, vertical: true)
             .background(Color.white.opacity(0.08), in: Capsule())
             .overlay {
                 Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
@@ -329,7 +332,7 @@ public struct NotchRootView: View {
             // CENTER: physical webcam cutout gap on notched Macs
             if metrics.hasHardwareNotch {
                 Color.clear
-                    .frame(width: max(metrics.hardwareNotchWidth - 16, 150), height: 28)
+                    .frame(width: max(metrics.hardwareNotchWidth - 20, 140), height: 30)
             } else {
                 Spacer(minLength: 12)
             }
@@ -372,6 +375,7 @@ public struct NotchRootView: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
+        .frame(height: 32)
     }
 
     private func headerTabItem(id: String, title: String, icon: String) -> some View {
@@ -382,18 +386,21 @@ public struct NotchRootView: View {
             }
             onRequestRelayout()
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.system(size: 11, weight: .semibold))
                 if isSelected {
                     Text(title)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .foregroundStyle(isSelected ? .white : .white.opacity(0.68))
-            .padding(.horizontal, isSelected ? 12 : 8)
-            .padding(.vertical, 5)
+            .padding(.horizontal, isSelected ? 10 : 7)
+            .frame(height: 24)
             .background(isSelected ? Color.white.opacity(0.20) : Color.clear, in: Capsule())
+            .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(.plain)
         .help(title)
