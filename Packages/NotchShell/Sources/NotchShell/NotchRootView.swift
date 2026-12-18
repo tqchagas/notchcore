@@ -416,6 +416,15 @@ public struct NotchRootView: View {
                 HStack(spacing: 5) {
                     if primary.priority == .media && primary.isAnimated {
                         AudioEqualizerBars(color: NotchTheme.green)
+                    } else if primary.priority == .activeAgent && primary.isAnimated {
+                        if let subtitle = primary.subtitle {
+                            Text(subtitle)
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.78))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                        AgentPulseDots(color: NotchTheme.purple, secondary: NotchTheme.mint)
                     } else if let subtitle = primary.subtitle {
                         Text(subtitle)
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
@@ -477,6 +486,14 @@ public struct NotchRootView: View {
                     .lineLimit(1)
                 if primary.priority == .media && primary.isAnimated {
                     AudioEqualizerBars(color: NotchTheme.green)
+                } else if primary.priority == .activeAgent && primary.isAnimated {
+                    if let sub = primary.subtitle {
+                        Text(sub)
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.78))
+                            .monospacedDigit()
+                    }
+                    AgentPulseDots(color: NotchTheme.purple, secondary: NotchTheme.mint)
                 }
             } else {
                 Circle()
@@ -1022,6 +1039,31 @@ private struct NotchToastBannerView: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
+    }
+}
+
+private struct AgentPulseDots: View {
+    let color: Color
+    let secondary: Color
+    @State private var phase = false
+
+    var body: some View {
+        HStack(spacing: 2.5) {
+            ForEach(0..<3, id: \.self) { idx in
+                Circle()
+                    .fill(idx == 1 ? secondary : color)
+                    .frame(width: 4, height: 4)
+                    .scaleEffect(phase ? (idx % 2 == 0 ? 1.15 : 0.65) : (idx % 2 == 0 ? 0.65 : 1.15))
+                    .opacity(phase ? (idx % 2 == 0 ? 1.0 : 0.45) : (idx % 2 == 0 ? 0.45 : 1.0))
+                    .animation(
+                        .easeInOut(duration: 0.55)
+                            .repeatForever(autoreverses: true)
+                            .delay(Double(idx) * 0.14),
+                        value: phase
+                    )
+            }
+        }
+        .onAppear { phase = true }
     }
 }
 

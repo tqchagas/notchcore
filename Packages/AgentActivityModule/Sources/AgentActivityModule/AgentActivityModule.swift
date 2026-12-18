@@ -188,6 +188,9 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     public var selectedSessionID: String?
     public private(set) var recentEntries: [AgentTurnEntry] = []
     public private(set) var activeTool: String?
+    public private(set) var activeToolIcon: String = "sparkle"
+    public private(set) var activeSourceName: String = "Antigravity"
+    public private(set) var activeElapsedSeconds: Int = 0
     public private(set) var latestTurnCostUSD: Double = 0
     public private(set) var pendingApproval: PendingAgentApproval?
 
@@ -206,6 +209,10 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     private let ipcBroker: LocalIPCBroker
     private let pricingCatalog = ModelPricingCatalog.default
     private var listenTask: Task<Void, Never>?
+    @ObservationIgnored private var activeTickerTask: Task<Void, Never>?
+    @ObservationIgnored private var activeRunStartedAt: Date?
+    @ObservationIgnored private var lastActivityHeartbeat: Date?
+    @ObservationIgnored private var activeStalenessTimeoutSeconds: TimeInterval = 35
 
     @ObservationIgnored private var activitiesContinuation: AsyncStream<[LiveActivityItem]>.Continuation?
     @ObservationIgnored public let activitiesStream: AsyncStream<[LiveActivityItem]>
@@ -249,6 +256,7 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     public func stop() async {
         listenTask?.cancel()
         listenTask = nil
+        stopActiveTicker()
         activeTool = nil
         pendingApproval = nil
         state = .stopped
@@ -396,8 +404,21 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
 
         // Non-blocking lifecycle events (SessionStart, PreInvocation, PreToolUse(fast), PostToolUse, Stop, notify)
         switch env.event {
-        case "SessionStart", "PreInvocation":
-            activeTool = env.source == "antigravity" ? "Thinking" : toolName
+        case "SessionStart":
+            upsertSession(
+                id: conversationID,
+                source: env.source,
+                projectName: projectName,
+                title: userPrompt,
+                modelName: modelName,
+                status: .running,
+                step: nil,
+                turnCostUSD: turnCost,
+                approval: nil
+            )
+        case "PreInvocation":
+            let title = projectName.isEmpty ? Self.providerLabel(env.source) : projectName
+            beginActiveActivity(source: env.source, title: title, icon: "sparkle", stalenessTimeout: 45)
             upsertSession(
                 id: conversationID,
                 source: env.source,
@@ -410,7 +431,8 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                 approval: nil
             )
         case "PreToolUse":
-            activeTool = toolName
+            let friendly = Self.friendlyToolDisplay(toolName: toolName, detail: detail)
+            beginActiveActivity(source: env.source, title: friendly.title, icon: friendly.icon, stalenessTimeout: 60)
             upsertSession(
                 id: conversationID,
                 source: env.source,
@@ -418,15 +440,17 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                 title: userPrompt,
                 modelName: modelName,
                 status: .running,
-                step: AgentSessionStep(toolName: toolName, detail: detail, state: .running),
+                step: AgentSessionStep(toolName: friendly.shortTool, detail: detail, state: .running),
                 turnCostUSD: turnCost,
                 approval: nil
             )
         case "PostToolUse":
             let failed = ((rawJSON?["error"] as? String)?.isEmpty == false)
             completeLatestStep(sessionID: conversationID, toolName: toolName, failed: failed)
+            let title = projectName.isEmpty ? Self.providerLabel(env.source) : projectName
+            beginActiveActivity(source: env.source, title: title, icon: "sparkle", stalenessTimeout: 18)
         case "Stop", "notify":
-            activeTool = nil
+            clearActiveActivity()
             let reason = (rawJSON?["terminationReason"] as? String) ?? ""
             let isError = reason == "ERROR" || ((rawJSON?["error"] as? String)?.isEmpty == false)
             let newStatus: AgentSessionStatus = isError ? .waitingForUser : .waitingForUser
@@ -479,6 +503,12 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
             }
         }
         overlayContinuation?.yield(nil)
+        if allow {
+            let friendly = Self.friendlyToolDisplay(toolName: approval.toolName, detail: approval.detail)
+            beginActiveActivity(source: approval.source, title: friendly.title, icon: friendly.icon, stalenessTimeout: 12)
+        } else {
+            clearActiveActivity()
+        }
         publishActivities()
 
         if approval.source == "antigravity" {
@@ -594,7 +624,9 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
 
     private func completeLatestStep(sessionID: String, toolName: String, failed: Bool) {
         guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
-        if let sIdx = sessions[idx].steps.lastIndex(where: { $0.toolName == toolName && $0.state == .running }) {
+        let short = Self.friendlyToolDisplay(toolName: toolName, detail: "").shortTool
+        if let sIdx = sessions[idx].steps.lastIndex(where: { ($0.toolName == toolName || $0.toolName == short) && $0.state == .running })
+            ?? sessions[idx].steps.lastIndex(where: { $0.state == .running }) {
             sessions[idx].steps[sIdx].state = failed ? .failed : .done
         }
         sessions[idx].updatedAt = Date()
@@ -674,27 +706,116 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         }
     }
 
+    private func beginActiveActivity(source: String, title: String, icon: String, stalenessTimeout: TimeInterval) {
+        let now = Date()
+        if activeTool == nil || activeRunStartedAt == nil {
+            activeRunStartedAt = now
+            activeElapsedSeconds = 0
+        }
+        activeSourceName = Self.providerLabel(source)
+        activeTool = title
+        activeToolIcon = icon
+        lastActivityHeartbeat = now
+        activeStalenessTimeoutSeconds = stalenessTimeout
+        ensureActiveTickerRunning()
+    }
+
+    private func clearActiveActivity() {
+        stopActiveTicker()
+        activeTool = nil
+        activeRunStartedAt = nil
+        lastActivityHeartbeat = nil
+        activeElapsedSeconds = 0
+    }
+
+    private func ensureActiveTickerRunning() {
+        guard activeTickerTask == nil else { return }
+        activeTickerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { break }
+                guard let started = self.activeRunStartedAt,
+                      let heartbeat = self.lastActivityHeartbeat else {
+                    self.clearActiveActivity()
+                    self.publishActivities()
+                    break
+                }
+                let now = Date()
+                if now.timeIntervalSince(heartbeat) >= self.activeStalenessTimeoutSeconds && self.pendingApproval == nil {
+                    // Auto-retract stale agent pill so it NEVER gets stuck on the notch
+                    self.clearActiveActivity()
+                    for idx in self.sessions.indices where self.sessions[idx].status == .running {
+                        self.sessions[idx].status = .finished
+                    }
+                    self.publishActivities()
+                    break
+                }
+                self.activeElapsedSeconds = max(0, Int(now.timeIntervalSince(started)))
+                self.publishActivities()
+            }
+        }
+    }
+
+    private func stopActiveTicker() {
+        activeTickerTask?.cancel()
+        activeTickerTask = nil
+    }
+
+    private static func formatElapsed(_ seconds: Int) -> String {
+        let m = seconds / 60
+        let s = seconds % 60
+        return String(format: "%d:%02d", m, s)
+    }
+
+    public static func friendlyToolDisplay(toolName: String, detail: String) -> (title: String, shortTool: String, icon: String) {
+        let lower = toolName.lowercased()
+        let compactDetail = detail
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let shortTarget = compactDetail.count > 22 ? String(compactDetail.prefix(22)) + "…" : compactDetail
+
+        switch lower {
+        case "run_command", "bash", "shell":
+            let cmd = compactDetail.split(separator: " ").prefix(2).joined(separator: " ")
+            return (cmd.isEmpty ? "Running command" : "Run: \(cmd)", "Run", "terminal.fill")
+        case "edit_file", "write_file", "replace_file_content":
+            let file = URL(fileURLWithPath: compactDetail).lastPathComponent
+            return (file.isEmpty ? "Editing file" : "Edit \(file)", "Edit", "pencil.line")
+        case "read_file", "view_file":
+            let file = URL(fileURLWithPath: compactDetail).lastPathComponent
+            return (file.isEmpty ? "Reading file" : "Read \(file)", "Read", "doc.text")
+        case "search_web":
+            return ("Searching web", "Search", "globe")
+        case "grep_search", "find_by_name":
+            return (shortTarget.isEmpty ? "Searching code" : "Find \(shortTarget)", "Search", "magnifyingglass")
+        default:
+            let clean = toolName.replacingOccurrences(of: "_", with: " ").capitalized
+            return (clean.isEmpty ? "Working" : clean, clean, "sparkle")
+        }
+    }
+
     private func publishActivities() {
         var items: [LiveActivityItem] = []
         if let approval = pendingApproval {
+            let friendly = Self.friendlyToolDisplay(toolName: approval.toolName, detail: approval.detail)
             items.append(LiveActivityItem(
                 id: "agent-approval-\(approval.id)",
                 moduleID: id,
-                title: "\(Self.providerLabel(approval.source)): \(approval.toolName)",
-                subtitle: "Approval",
+                title: "\(Self.providerLabel(approval.source)) · \(friendly.shortTool)",
+                subtitle: "Allow?",
                 iconSystemName: "exclamationmark.shield.fill",
                 accentColorName: "orange",
                 priority: .criticalApproval,
                 isAnimated: true
             ))
         } else if let tool = activeTool {
-            let costStr = latestTurnCostUSD > 0 ? String(format: "$%.3f", latestTurnCostUSD) : nil
+            let elapsedStr = Self.formatElapsed(activeElapsedSeconds)
             items.append(LiveActivityItem(
                 id: "agent-active",
                 moduleID: id,
                 title: tool,
-                subtitle: costStr,
-                iconSystemName: "sparkles",
+                subtitle: elapsedStr,
+                iconSystemName: activeToolIcon,
                 accentColorName: "purple",
                 priority: .activeAgent,
                 isAnimated: true
