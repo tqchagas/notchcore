@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import NotchCoreKit
 import SwiftUI
 
@@ -21,6 +22,9 @@ public final class NotchWindowController: NSObject {
     private var outsideClickMonitor: Any?
     private var keyMonitor: Any?
     private var screenObserver: NSObjectProtocol?
+
+    public static let shadowHorizontalPadding: CGFloat = 24
+    public static let shadowBottomPadding: CGFloat = 28
 
     public init(registry: ModuleRegistry) {
         self.viewModel = NotchShellViewModel(registry: registry)
@@ -107,14 +111,18 @@ public final class NotchWindowController: NSObject {
         let settings = viewModel.registry.settings
         guard let screen = NotchGeometry.resolveScreen(targetDisplayID: settings.targetDisplayID) else { return }
         let metrics = NotchGeometry.metrics(for: screen, settings: settings)
+        viewModel.displayMetrics = metrics
 
+        let hasOverlay = viewModel.registry.liveActivities.activeOverlay != nil
         let targetSize: CGSize
-        if let _ = viewModel.registry.liveActivities.activeOverlay, viewModel.presentation != .expanded {
+        if hasOverlay && viewModel.presentation != .expanded {
             let collapsed = NotchGeometry.collapsedSize(
                 metrics: metrics,
                 activityCount: viewModel.registry.liveActivities.visibleActivities.count
             )
-            targetSize = CGSize(width: max(collapsed.width, 380), height: metrics.hardwareNotchHeight + 132)
+            let w = max(collapsed.width, 400) + Self.shadowHorizontalPadding * 2
+            let h = metrics.hardwareNotchHeight + 136 + Self.shadowBottomPadding
+            targetSize = CGSize(width: w, height: h)
         } else {
             switch viewModel.presentation {
             case .collapsed:
@@ -123,16 +131,20 @@ public final class NotchWindowController: NSObject {
                     activityCount: viewModel.registry.liveActivities.visibleActivities.count
                 )
             case .peek:
-                targetSize = CGSize(width: max(metrics.hardwareNotchWidth + 140, 340), height: metrics.hardwareNotchHeight + 76)
+                let w = max(metrics.hardwareNotchWidth + 180, 380) + Self.shadowHorizontalPadding * 2
+                let h = metrics.hardwareNotchHeight + 76 + Self.shadowBottomPadding
+                targetSize = CGSize(width: w, height: h)
             case .expanded:
-                targetSize = CGSize(width: settings.expandedWidth, height: settings.expandedHeight)
+                let w = CGFloat(settings.expandedWidth) + Self.shadowHorizontalPadding * 2
+                let h = CGFloat(settings.expandedHeight) + Self.shadowBottomPadding
+                targetSize = CGSize(width: w, height: h)
             }
         }
 
         let frame = NotchGeometry.panelFrame(metrics: metrics, contentSize: targetSize)
         if animated {
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
+                ctx.duration = 0.24
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 panel.animator().setFrame(frame, display: true)
             }
@@ -142,7 +154,7 @@ public final class NotchWindowController: NSObject {
     }
 
     private func createPanel() {
-        let initialRect = NSRect(x: 0, y: 0, width: 220, height: 36)
+        let initialRect = NSRect(x: 0, y: 0, width: 220, height: 34)
         let panel = NotchPanel(
             contentRect: initialRect,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -151,7 +163,8 @@ public final class NotchWindowController: NSObject {
         )
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        // Crucial: disable AppKit window shadow so macOS never draws a rectangular frame around the notch
+        panel.hasShadow = false
         panel.level = .statusBar + 3
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         panel.hidesOnDeactivate = false
@@ -159,6 +172,8 @@ public final class NotchWindowController: NSObject {
 
         let rootView = NotchRootView(
             viewModel: viewModel,
+            shadowHorizontalPadding: Self.shadowHorizontalPadding,
+            shadowBottomPadding: Self.shadowBottomPadding,
             onRequestExpand: { [weak self] tab in self?.expand(tabID: tab) },
             onRequestCollapse: { [weak self] in self?.collapse() },
             onRequestPeek: { [weak self] peek in
@@ -169,7 +184,10 @@ public final class NotchWindowController: NSObject {
                 self?.updateWindowFrame(animated: true)
             }
         )
-        panel.contentView = NSHostingView(rootView: rootView)
+        let hosting = NSHostingView(rootView: rootView)
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
+        panel.contentView = hosting
         self.panel = panel
     }
 

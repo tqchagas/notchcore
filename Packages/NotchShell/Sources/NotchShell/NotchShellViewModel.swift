@@ -17,6 +17,14 @@ public final class NotchShellViewModel {
     public var selectedTabID: String = "home"
     public var hoverTargetActivityID: String?
     public var previousFrontmostApp: NSRunningApplication?
+    public var displayMetrics: NotchDisplayMetrics = NotchDisplayMetrics(
+        screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+        hasHardwareNotch: true,
+        hardwareNotchWidth: 185,
+        hardwareNotchHeight: 32,
+        maxCollapsedWidth: 520,
+        topInset: 0
+    )
 
     public init(registry: ModuleRegistry) {
         self.registry = registry

@@ -28,6 +28,9 @@ public struct NotchDisplayMetrics: Equatable, Sendable {
 }
 
 public enum NotchGeometry {
+    /// Width of the concave top ear on each side of `NotchShape`.
+    public static let earWidth: CGFloat = 10
+
     @MainActor
     public static func resolveScreen(targetDisplayID: UInt32) -> NSScreen? {
         if targetDisplayID != 0,
@@ -49,14 +52,13 @@ public enum NotchGeometry {
            right.minX > left.maxX {
             let notchWidth = right.minX - left.maxX
             let notchHeight = max(left.height, right.height, 32)
-            // Keep at least 120pt breathing room on each side for menu bar items
-            let available = max(notchWidth + 140, frame.width - 420)
+            let available = max(notchWidth + 180, frame.width - 420)
             return NotchDisplayMetrics(
                 screenFrame: frame,
                 hasHardwareNotch: true,
                 hardwareNotchWidth: notchWidth,
                 hardwareNotchHeight: notchHeight,
-                maxCollapsedWidth: min(available, notchWidth + 320),
+                maxCollapsedWidth: min(available, notchWidth + 360),
                 topInset: 0
             )
         }
@@ -77,9 +79,18 @@ public enum NotchGeometry {
         metrics: NotchDisplayMetrics,
         activityCount: Int
     ) -> CGSize {
-        let extraWidth = CGFloat(max(0, activityCount)) * 84
-        let width = min(metrics.maxCollapsedWidth, metrics.hardwareNotchWidth + extraWidth)
-        return CGSize(width: max(metrics.hardwareNotchWidth, width), height: metrics.hardwareNotchHeight)
+        if activityCount == 0 {
+            let earPadding = metrics.hasHardwareNotch ? (earWidth * 2) : 0
+            return CGSize(
+                width: metrics.hardwareNotchWidth + earPadding,
+                height: metrics.hardwareNotchHeight
+            )
+        }
+        // Symmetrical left + right wings flanking the physical camera cutout
+        let wingPairWidth = CGFloat(min(activityCount, 3)) * 120 + 40
+        let earPadding = metrics.hasHardwareNotch ? (earWidth * 2) : 0
+        let width = min(metrics.maxCollapsedWidth, metrics.hardwareNotchWidth + wingPairWidth + earPadding)
+        return CGSize(width: max(metrics.hardwareNotchWidth + earPadding, width), height: metrics.hardwareNotchHeight)
     }
 
     public static func panelFrame(

@@ -18,11 +18,11 @@ struct NotchShellTests {
         )
 
         let idle = NotchGeometry.collapsedSize(metrics: metrics, activityCount: 0)
-        #expect(idle.width == 180)
+        #expect(idle.width == 200) // 180 + 2 * 10pt concave ears
         #expect(idle.height == 34)
 
         let one = NotchGeometry.collapsedSize(metrics: metrics, activityCount: 1)
-        #expect(one.width == 264)
+        #expect(one.width == 360) // 180 + 160 wings + 20 ears
 
         let capped = NotchGeometry.collapsedSize(metrics: metrics, activityCount: 5)
         #expect(capped.width == 400)
@@ -40,9 +40,9 @@ struct NotchShellTests {
         )
 
         let frame = NotchGeometry.panelFrame(metrics: metrics, contentSize: CGSize(width: 640, height: 380))
-        #expect(frame.origin.x == 400)
+        #expect(frame.origin.x == 400.0)
         #expect(frame.origin.y == 514.0)
-        #expect(frame.width == 640)
-        #expect(frame.height == 380)
+        #expect(frame.width == 640.0)
+        #expect(frame.height == 380.0)
     }
 }
