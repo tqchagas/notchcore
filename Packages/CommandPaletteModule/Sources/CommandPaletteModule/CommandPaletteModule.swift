@@ -71,6 +71,28 @@ public struct InstalledAppItem: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct PaletteProcessHit: Identifiable, Sendable {
+    public let id: Int32
+    public let name: String
+    public let detail: String
+    public let kill: @MainActor @Sendable () -> Void
+    public let forceKill: @MainActor @Sendable () -> Void
+
+    public init(
+        id: Int32,
+        name: String,
+        detail: String,
+        kill: @escaping @MainActor @Sendable () -> Void,
+        forceKill: @escaping @MainActor @Sendable () -> Void
+    ) {
+        self.id = id
+        self.name = name
+        self.detail = detail
+        self.kill = kill
+        self.forceKill = forceKill
+    }
+}
+
 @MainActor
 @Observable
 public final class CommandPaletteModule: NotchTabProvider, ToastProvider, SettingsSectionProvider {
@@ -94,6 +116,7 @@ public final class CommandPaletteModule: NotchTabProvider, ToastProvider, Settin
     public private(set) var installedApps: [InstalledAppItem] = []
     public var actionsProvider: (() -> [PaletteAction])?
     public var clipboardSearchProvider: ((String) -> [(title: String, copy: () -> Void)])?
+    public var processSearchProvider: ((String) -> [PaletteProcessHit])?
     public var onRequestCollapse: (() -> Void)?
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -271,22 +294,29 @@ private struct CommandPaletteTabView: View {
 
     var body: some View {
         let mathResult = QuickMathEngine.evaluate(module.query)
-        let matchedLinks = module.matchQuicklinks(for: module.query)
-        let matchedApps = module.matchApps(for: module.query)
-        let matchedActions = module.matchActions(for: module.query)
-        let clipboardHits = module.query.count >= 2 ? (module.clipboardSearchProvider?(module.query) ?? []) : []
+        let trimmedQuery = module.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isKillCommand = trimmedQuery.lowercased() == "kill" || trimmedQuery.lowercased().hasPrefix("kill ")
+        let killArg = isKillCommand ? String(trimmedQuery.dropFirst(4)).trimmingCharacters(in: .whitespaces) : nil
+        let processHits = isKillCommand ? (module.processSearchProvider?(killArg ?? "") ?? []) : []
+        let matchedLinks = isKillCommand ? [] : module.matchQuicklinks(for: module.query)
+        let matchedApps = isKillCommand ? [] : module.matchApps(for: module.query)
+        let matchedActions = isKillCommand ? [] : module.matchActions(for: module.query)
+        let clipboardHits = (!isKillCommand && module.query.count >= 2) ? (module.clipboardSearchProvider?(module.query) ?? []) : []
 
         VStack(spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.white.opacity(0.6))
-                TextField("Calc (15% of 890), Quicklinks (g query, gh), Apps, Clipboard, Actions…", text: $module.query)
+                TextField("Calc (15% de 890), kill <process>, Quicklinks (g, gh), Apps, Clipboard…", text: $module.query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .foregroundStyle(.white)
                     .focused($searchFocused)
                     .onSubmit {
-                        if let mathResult {
+                        if let firstProc = processHits.first {
+                            firstProc.kill()
+                            module.query = ""
+                        } else if let mathResult {
                             module.copyMathResult(mathResult)
                         } else if let firstLink = matchedLinks.first {
                             module.openQuicklink(firstLink.item, queryArg: firstLink.arg)
@@ -323,6 +353,53 @@ private struct CommandPaletteTabView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
+                    if !processHits.isEmpty {
+                        sectionHeader("Kill Process (↩ Kill • ⚡ Force Kill)")
+                        ForEach(processHits) { proc in
+                            HStack(spacing: 10) {
+                                Image(systemName: "xmark.octagon.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.red)
+                                    .frame(width: 28, height: 28)
+                                    .background(Color.red.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
+
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(proc.name)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    Text(proc.detail)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(.white.opacity(0.6))
+                                        .lineLimit(1)
+                                }
+
+                                Spacer()
+
+                                Button("Kill") {
+                                    proc.kill()
+                                    module.query = ""
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+
+                                Button {
+                                    proc.forceKill()
+                                    module.query = ""
+                                } label: {
+                                    Image(systemName: "bolt.fill")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.red)
+                                .controlSize(.mini)
+                                .help("Force Kill (SIGKILL)")
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color(red: 0.145, green: 0.145, blue: 0.155), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        }
+                    }
+
                     if let eval = mathResult {
                         Button {
                             module.copyMathResult(eval)

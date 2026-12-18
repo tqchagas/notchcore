@@ -10,6 +10,7 @@ import NotchCoreKit
 import NotchShell
 import NowPlayingModule
 import PomodoroModule
+import ProcessManagerModule
 import ScreenshotShelfModule
 import ShellActivityModule
 import SwiftUI
@@ -32,6 +33,9 @@ struct NotchCoreApp: App {
             }
             Button("Open Clipboard History (⌃⌥V)") {
                 appDelegate.windowController?.expand(tabID: "clipboard")
+            }
+            Button("Kill Process…") {
+                appDelegate.windowController?.expand(tabID: "processes")
             }
             Button("Take Screenshot to Shelf") {
                 appDelegate.screenshotShelf?.captureInteractiveScreenshot()
@@ -84,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.keyboardCleanLock = keyboardCleanLock
         let shellActivity = ShellActivityModule(ipcBroker: registry.ipcBroker)
         let systemHUD = SystemHUDModule()
+        let processManager = ProcessManagerModule()
         let terminal = TerminalModule()
         let screenshotShelf = ScreenshotShelfModule()
         screenshotShelf.onRequestCollapse = { [weak controller] in
@@ -112,8 +117,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     (title: entry.plainText, copy: { clipboard.copyEntry(entry) })
                 }
         }
-        palette.actionsProvider = { [weak self, weak keepAwake, weak pomodoro, weak screenshotShelf, weak keyboardCleanLock, weak keyboardBacklight, weak aiUsage, weak controller] in
+        palette.processSearchProvider = { [weak processManager] query in
+            guard let processManager else { return [] }
+            return processManager.filteredProcesses(matching: query).prefix(8).map { proc in
+                PaletteProcessHit(
+                    id: proc.pid,
+                    name: proc.name,
+                    detail: "PID \(proc.pid) • CPU \(proc.formattedCPU) • \(proc.formattedMemory)",
+                    kill: { _ = processManager.killProcess(proc, force: false) },
+                    forceKill: { _ = processManager.killProcess(proc, force: true) }
+                )
+            }
+        }
+        palette.actionsProvider = { [weak self, weak keepAwake, weak pomodoro, weak screenshotShelf, weak keyboardCleanLock, weak keyboardBacklight, weak aiUsage, weak processManager, weak controller] in
             [
+                PaletteAction(id: "act-kill", title: "Kill Process", subtitle: "Browse & kill running processes by CPU or RAM", iconSystemName: "xmark.octagon.fill") {
+                    processManager?.refreshProcesses()
+                    controller?.expand(tabID: "processes")
+                },
                 PaletteAction(id: "act-caffeine", title: "Toggle Keep Awake (Caffeine)", subtitle: keepAwake?.isActive == true ? "Currently Active" : "Prevent Mac sleep", iconSystemName: "cup.and.saucer.fill") {
                     self?.toggleCaffeineFromMenuBar()
                 },
@@ -160,6 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registry.register(keyboardCleanLock)
         registry.register(shellActivity)
         registry.register(systemHUD)
+        registry.register(processManager)
         registry.register(terminal)
         registry.register(screenshotShelf)
         registry.register(clipboard)

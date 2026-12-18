@@ -40,6 +40,8 @@ packages:
     path: Packages/ScreenshotShelfModule
   CommandPaletteModule:
     path: Packages/CommandPaletteModule
+  ProcessManagerModule:
+    path: Packages/ProcessManagerModule
 
 settings:
   base:
@@ -91,6 +93,7 @@ targets:
       - package: UtilitiesModule
       - package: ScreenshotShelfModule
       - package: CommandPaletteModule
+      - package: ProcessManagerModule
       - target: notchcore-hook
         embed: true
         copy:
