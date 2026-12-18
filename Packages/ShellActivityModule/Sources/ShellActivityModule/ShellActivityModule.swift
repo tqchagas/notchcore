@@ -227,15 +227,13 @@ private struct ShellSettingsSectionView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Shell Activity (zsh)")
-                .font(.headline)
-                .foregroundStyle(.white)
+        VStack(alignment: .leading, spacing: 10) {
+            NotchCardHeader("Shell Activity (zsh)", icon: "terminal.fill", tint: NotchTheme.cyan)
 
             HStack {
                 Text("~/.zshrc preexec/precmd hook")
-                    .font(.callout)
-                    .foregroundStyle(.white.opacity(0.9))
+                    .font(.system(size: 12))
+                    .foregroundStyle(NotchTheme.textPrimary)
                 Spacer()
                 Button(installed ? "Uninstall" : "Install") {
                     do {
@@ -249,13 +247,13 @@ private struct ShellSettingsSectionView: View {
                         errorMessage = error.localizedDescription
                     }
                 }
-                .controlSize(.small)
+                .buttonStyle(NotchPillButtonStyle(tint: installed ? nil : NotchTheme.cyan, isProminent: !installed))
             }
 
             if let errorMessage {
                 Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                    .font(.system(size: 11))
+                    .foregroundStyle(NotchTheme.amber)
             }
         }
         .onAppear {

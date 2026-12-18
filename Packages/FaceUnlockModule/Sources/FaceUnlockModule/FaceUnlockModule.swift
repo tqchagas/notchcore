@@ -296,51 +296,65 @@ private struct FaceUnlockSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Face Unlock (On-Device Vision + Keychain)")
-                .font(.headline)
-                .foregroundStyle(.white)
+            NotchCardHeader("Face Unlock (On-Device Vision + Keychain)", icon: "faceid", tint: NotchTheme.green)
 
-            HStack {
-                Text(module.isEnrolled ? "Status: Enrolled" : "Status: Not enrolled")
-                    .font(.callout)
-                    .foregroundStyle(module.isEnrolled ? .green : .white.opacity(0.75))
+            HStack(spacing: 8) {
+                NotchMicroBadge(
+                    module.isEnrolled ? "Enrolled" : "Not enrolled",
+                    tint: module.isEnrolled ? NotchTheme.green : .white
+                )
                 Spacer()
                 Button(module.isEnrolling ? "Enrolling (\(module.enrollmentProgress)/5)..." : "Enroll Face") {
                     Task { await module.beginEnrollment() }
                 }
                 .disabled(module.isEnrolling)
-                .controlSize(.small)
+                .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.green, isProminent: !module.isEnrolled))
 
                 if module.isEnrolled {
                     Button("Clear") {
                         try? module.clearEnrollment()
                     }
-                    .controlSize(.small)
+                    .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.red))
                 }
             }
 
-            HStack {
+            HStack(spacing: 8) {
                 SecureField("macOS Login Password (Keychain)", text: $password)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
+                    }
                 Button("Save") {
                     try? module.saveLoginPassword(password)
                     password = ""
                 }
                 .disabled(password.isEmpty)
-                .controlSize(.small)
+                .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.blue, isProminent: !password.isEmpty))
             }
 
             if !permissions.accessibilityAuthorized {
-                Button("Grant Accessibility Permission") {
-                    permissions.promptAccessibility()
+                HStack {
+                    Text("Accessibility permission is required to type your password on the lock screen.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(NotchTheme.amber)
+                    Spacer()
+                    Button("Grant Accessibility") {
+                        permissions.promptAccessibility()
+                    }
+                    .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.amber, isProminent: true))
                 }
-                .controlSize(.small)
             }
 
             if let msg = module.statusMessage {
                 Text(msg)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.75))
+                    .font(.system(size: 11))
+                    .foregroundStyle(NotchTheme.textSecondary)
             }
         }
     }

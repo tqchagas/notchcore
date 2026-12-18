@@ -71,6 +71,7 @@ public final class ScreenshotShelfModule: NotchTabProvider, ToastProvider {
     }
 
     public func captureInteractiveScreenshot() {
+        NotificationCenter.default.post(name: .notchCoreRequestCollapse, object: nil)
         onRequestCollapse?()
         let folder = screenshotDirectory()
         let formatter = DateFormatter()
@@ -78,7 +79,7 @@ public final class ScreenshotShelfModule: NotchTabProvider, ToastProvider {
         let filename = "NotchCore-\(formatter.string(from: Date())).png"
         let targetURL = folder.appendingPathComponent(filename)
 
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.16) {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
             proc.arguments = ["-i", "-x", targetURL.path]

@@ -58,7 +58,7 @@ public enum NotchGeometry {
                 hasHardwareNotch: true,
                 hardwareNotchWidth: notchWidth,
                 hardwareNotchHeight: notchHeight,
-                maxCollapsedWidth: min(available, notchWidth + 360),
+                maxCollapsedWidth: min(available, notchWidth + 420),
                 topInset: 0
             )
         }
@@ -87,7 +87,8 @@ public enum NotchGeometry {
             )
         }
         // Symmetrical left + right wings flanking the physical camera cutout
-        let wingPairWidth = CGFloat(min(activityCount, 3)) * 120 + 40
+        // 1 activity -> 236pt wings (~118pt each side), grows with additional live activities
+        let wingPairWidth = CGFloat(min(activityCount, 3)) * 100 + 136
         let earPadding = metrics.hasHardwareNotch ? (earWidth * 2) : 0
         let width = min(metrics.maxCollapsedWidth, metrics.hardwareNotchWidth + wingPairWidth + earPadding)
         return CGSize(width: max(metrics.hardwareNotchWidth + earPadding, width), height: metrics.hardwareNotchHeight)

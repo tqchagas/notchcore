@@ -427,13 +427,13 @@ private struct ClipboardSettingsView: View {
     @Bindable var module: ClipboardModule
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Clipboard History")
-                .font(.headline)
-                .foregroundStyle(.white)
+        VStack(alignment: .leading, spacing: 10) {
+            NotchCardHeader("Clipboard History", icon: "doc.on.clipboard", tint: NotchTheme.purple)
             Toggle("Auto-Paste on Click (requires Accessibility)", isOn: $module.autoPasteEnabled)
-                .font(.callout)
-                .foregroundStyle(.white.opacity(0.9))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.system(size: 12))
+                .foregroundStyle(NotchTheme.textPrimary)
         }
     }
 }

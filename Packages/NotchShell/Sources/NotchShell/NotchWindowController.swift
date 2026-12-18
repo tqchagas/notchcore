@@ -67,11 +67,11 @@ public final class NotchWindowController: NSObject {
         updateWindowFrame(animated: true)
     }
 
-    public func collapse() {
+    public func collapse(immediate: Bool = false) {
         viewModel.presentation = .collapsed
         viewModel.hoverTargetActivityID = nil
         syncPanelProperties()
-        updateWindowFrame(animated: true)
+        updateWindowFrame(animated: !immediate)
     }
 
     public func restorePreviousAppIfNeeded() {
@@ -270,7 +270,7 @@ public final class NotchWindowController: NSObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.viewModel.isPinnedOpen = false
-                self?.collapse()
+                self?.collapse(immediate: true)
             }
         }
 
@@ -279,15 +279,19 @@ public final class NotchWindowController: NSObject {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            let bundleID = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier ?? ""
-            let isSystemPrompt = bundleID.contains("UserNotificationCenter")
+            let bundleID = ((note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier ?? "").lowercased()
+            let isSystemPrompt = bundleID.contains("usernotificationcenter")
                 || bundleID.contains("systempreferences")
-                || bundleID.contains("SecurityAgent")
-                || bundleID.contains("CoreServicesUIAgent")
+                || bundleID.contains("systemsettings")
+                || bundleID.contains("securityagent")
+                || bundleID.contains("coreservicesuia")
+                || bundleID.contains("universalaccess")
+                || bundleID.contains("tcc")
+                || bundleID.contains("screencapture")
             guard isSystemPrompt else { return }
             Task { @MainActor in
                 self?.viewModel.isPinnedOpen = false
-                self?.collapse()
+                self?.collapse(immediate: true)
             }
         }
 

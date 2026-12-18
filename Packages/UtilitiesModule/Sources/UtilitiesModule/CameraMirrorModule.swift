@@ -94,8 +94,7 @@ private struct CameraMirrorTabView: View {
                             }
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.blue, isProminent: true))
                 }
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

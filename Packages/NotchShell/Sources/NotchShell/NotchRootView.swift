@@ -227,23 +227,29 @@ public struct NotchRootView: View {
     private func hardwareNotchCollapsedRow(activities: [LiveActivityItem]) -> some View {
         if let primary = activities.first, !hasDropdownSurface {
             let accent = NotchTheme.accent(named: primary.accentColorName)
+            let earPad: CGFloat = NotchGeometry.earWidth
+            let innerWidth = max(0, targetBodySize.width - (earPad * 2))
+            // Strict symmetric wings so SwiftUI HStack NEVER pushes text behind the physical camera notch
+            let cameraGap = metrics.hardwareNotchWidth + 14
+            let wingWidth = max(0, (innerWidth - cameraGap) / 2.0)
+
             HStack(spacing: 0) {
-                // LEFT WING: circular artwork or glowing badge + crisp title
-                HStack(spacing: 7) {
+                // LEFT WING: strictly clamped left of the physical camera
+                HStack(spacing: 6) {
                     if let artData = primary.artworkData, let nsImage = NSImage(data: artData) {
                         Image(nsImage: nsImage)
                             .resizable()
                             .scaledToFill()
-                            .frame(width: 20, height: 20)
+                            .frame(width: 19, height: 19)
                             .clipShape(Circle())
                             .overlay {
                                 Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
                             }
                     } else {
                         Image(systemName: primary.iconSystemName)
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(accent)
-                            .frame(width: 20, height: 20)
+                            .frame(width: 19, height: 19)
                             .background(accent.opacity(0.22), in: Circle())
                     }
 
@@ -253,16 +259,17 @@ public struct NotchRootView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                .padding(.leading, 10)
-                .padding(.trailing, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 8)
+                .padding(.trailing, 4)
+                .frame(width: wingWidth, alignment: .leading)
+                .clipped()
 
-                // CENTER GAP: reserved strictly for physical MacBook camera
+                // CENTER GAP: mathematically locked dead-center over the physical MacBook camera
                 Color.clear
-                    .frame(width: metrics.hardwareNotchWidth)
+                    .frame(width: cameraGap)
 
-                // RIGHT WING: equalizer / status + separate compact activity pills
-                HStack(spacing: 6) {
+                // RIGHT WING: strictly clamped right of the physical camera
+                HStack(spacing: 5) {
                     if primary.priority == .media && primary.isAnimated {
                         AudioEqualizerBars(color: NotchTheme.green)
                     } else if let subtitle = primary.subtitle {
@@ -285,7 +292,7 @@ public struct NotchRootView: View {
                                     .lineLimit(1)
                             }
                         }
-                        .padding(.horizontal, 6.5)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 2.5)
                         .background(Color.white.opacity(0.10), in: Capsule())
                         .overlay {
@@ -293,9 +300,10 @@ public struct NotchRootView: View {
                         }
                     }
                 }
-                .padding(.leading, 8)
-                .padding(.trailing, 10)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.leading, 4)
+                .padding(.trailing, 8)
+                .frame(width: wingWidth, alignment: .trailing)
+                .clipped()
             }
         } else {
             Color.clear
@@ -368,32 +376,45 @@ public struct NotchRootView: View {
         }
     }
 
+    private var headerTabsRow: some View {
+        HStack(spacing: 1.5) {
+            headerTabItem(id: "home", title: "Home", icon: "house.fill")
+            headerTabItem(id: "ai", title: "AI", icon: "sparkles")
+
+            ForEach(viewModel.registry.tabs, id: \.tabID) { tab in
+                headerTabItem(id: tab.tabID, title: tab.tabTitle, icon: tab.tabIcon)
+            }
+        }
+        .padding(3)
+    }
+
     private var splitExpandedHeader: some View {
         let earPad: CGFloat = metrics.hasHardwareNotch ? NotchGeometry.earWidth : 0
         let totalInnerWidth = targetBodySize.width - (earPad * 2) - 28
         // Strict hardware camera no-fly zone: NEVER allow tabs or buttons into the physical camera cutout
-        let cameraSafeGap: CGFloat = metrics.hasHardwareNotch ? max(metrics.hardwareNotchWidth + 24, 210) : 16
+        let cameraSafeGap: CGFloat = metrics.hasHardwareNotch ? max(metrics.hardwareNotchWidth + 28, 210) : 16
         let sideWingWidth = max(180, (totalInnerWidth - cameraSafeGap) / 2.0)
 
         return HStack(spacing: 0) {
-            // LEFT OF CAMERA: strictly clamped inside left wing so zero icons enter the camera notch
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 1.5) {
-                    headerTabItem(id: "home", title: "Home", icon: "house.fill")
-                    headerTabItem(id: "ai", title: "AI", icon: "sparkles")
-
-                    ForEach(viewModel.registry.tabs, id: \.tabID) { tab in
-                        headerTabItem(id: tab.tabID, title: tab.tabTitle, icon: tab.tabIcon)
+            // LEFT OF CAMERA: hugs tabs tightly when they fit, or scrolls inside left wing — NEVER enters camera cutout
+            ViewThatFits(in: .horizontal) {
+                headerTabsRow
+                    .fixedSize(horizontal: true, vertical: true)
+                    .background(Color.white.opacity(0.075), in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(NotchTheme.cardBorderGradient, lineWidth: 0.6)
                     }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    headerTabsRow
                 }
-                .padding(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(Color.white.opacity(0.075), in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(NotchTheme.cardBorderGradient, lineWidth: 0.6)
+                }
+                .clipShape(Capsule())
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .background(Color.white.opacity(0.075), in: Capsule())
-            .overlay {
-                Capsule().strokeBorder(NotchTheme.cardBorderGradient, lineWidth: 0.6)
-            }
-            .clipShape(Capsule())
             .frame(width: sideWingWidth, alignment: .leading)
 
             // CENTER: guaranteed empty no-fly zone over the physical webcam cutout

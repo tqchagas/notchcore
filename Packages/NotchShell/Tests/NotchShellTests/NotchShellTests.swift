@@ -13,7 +13,7 @@ struct NotchShellTests {
             hasHardwareNotch: true,
             hardwareNotchWidth: 180,
             hardwareNotchHeight: 34,
-            maxCollapsedWidth: 400,
+            maxCollapsedWidth: 600,
             topInset: 0
         )
 
@@ -22,10 +22,13 @@ struct NotchShellTests {
         #expect(idle.height == 34)
 
         let one = NotchGeometry.collapsedSize(metrics: metrics, activityCount: 1)
-        #expect(one.width == 360) // 180 + 160 wings + 20 ears
+        #expect(one.width == 436) // 180 + 236 symmetric wings + 20 ears
+
+        let two = NotchGeometry.collapsedSize(metrics: metrics, activityCount: 2)
+        #expect(two.width == 536)
 
         let capped = NotchGeometry.collapsedSize(metrics: metrics, activityCount: 5)
-        #expect(capped.width == 400)
+        #expect(capped.width == 600)
     }
 
     @Test("Panel frame centers horizontally and anchors to top of screen")

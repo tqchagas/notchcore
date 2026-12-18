@@ -208,15 +208,23 @@ private struct TerminalSettingsView: View {
     @Bindable var manager: TerminalSessionManager
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Notch Terminal")
-                .font(.headline)
-                .foregroundStyle(.white)
-            HStack {
-                Text("Font Size: \(Int(manager.fontSize))pt")
-                    .font(.callout)
-                    .foregroundStyle(.white.opacity(0.85))
-                Slider(value: $manager.fontSize, in: 10...18, step: 1)
+        VStack(alignment: .leading, spacing: 10) {
+            NotchCardHeader("Notch Terminal", icon: "terminal", tint: NotchTheme.cyan)
+            HStack(spacing: 12) {
+                Text("Font Size")
+                    .font(.system(size: 12))
+                    .foregroundStyle(NotchTheme.textPrimary)
+                NotchCapsuleBar(
+                    value: Double(manager.fontSize - 10) / 8.0,
+                    tint: NotchTheme.cyan,
+                    height: 6
+                ) { ratio in
+                    manager.fontSize = CGFloat((10.0 + ratio * 8.0).rounded())
+                }
+                Text("\(Int(manager.fontSize))pt")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(NotchTheme.textSecondary)
+                    .frame(width: 34, alignment: .trailing)
             }
         }
     }

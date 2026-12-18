@@ -467,14 +467,12 @@ private struct AgentSettingsSectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Agent Hooks (Claude Code & Codex)")
-                .font(.headline)
-                .foregroundStyle(.white)
+            NotchCardHeader("Agent Hooks (Claude Code & Codex)", icon: "cpu", tint: NotchTheme.purple)
 
             HStack {
                 Text("Claude Code (~/.claude/settings.json)")
-                    .font(.callout)
-                    .foregroundStyle(.white.opacity(0.9))
+                    .font(.system(size: 12))
+                    .foregroundStyle(NotchTheme.textPrimary)
                 Spacer()
                 Button(claudeInstalled ? "Uninstall" : "Install") {
                     do {
@@ -488,13 +486,13 @@ private struct AgentSettingsSectionView: View {
                         statusMessage = error.localizedDescription
                     }
                 }
-                .controlSize(.small)
+                .buttonStyle(NotchPillButtonStyle(tint: claudeInstalled ? nil : NotchTheme.purple, isProminent: !claudeInstalled))
             }
 
             HStack {
                 Text("Codex CLI (~/.codex/config.toml)")
-                    .font(.callout)
-                    .foregroundStyle(.white.opacity(0.9))
+                    .font(.system(size: 12))
+                    .foregroundStyle(NotchTheme.textPrimary)
                 Spacer()
                 Button(codexInstalled ? "Uninstall" : "Install") {
                     do {
@@ -508,13 +506,13 @@ private struct AgentSettingsSectionView: View {
                         statusMessage = error.localizedDescription
                     }
                 }
-                .controlSize(.small)
+                .buttonStyle(NotchPillButtonStyle(tint: codexInstalled ? nil : NotchTheme.purple, isProminent: !codexInstalled))
             }
 
             if let statusMessage {
                 Text(statusMessage)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                    .font(.system(size: 11))
+                    .foregroundStyle(NotchTheme.amber)
             }
         }
         .onAppear { refresh() }
