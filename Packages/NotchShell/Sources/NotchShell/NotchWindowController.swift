@@ -30,7 +30,8 @@ public final class NotchWindowController: NSObject {
     private var shrinkFrameTask: Task<Void, Never>?
 
     public static let shadowHorizontalPadding: CGFloat = 24
-    public static let shadowBottomPadding: CGFloat = 28
+    public static let shadowBottomPadding: CGFloat = 24
+    public static let floatingDockReserveHeight: CGFloat = 54
 
     public init(registry: ModuleRegistry) {
         self.viewModel = NotchShellViewModel(registry: registry)
@@ -147,7 +148,7 @@ public final class NotchWindowController: NSObject {
                 targetSize = CGSize(width: w, height: h)
             case .expanded:
                 let w = max(CGFloat(settings.expandedWidth), 840) + Self.shadowHorizontalPadding * 2
-                let h = CGFloat(settings.expandedHeight) + Self.shadowBottomPadding
+                let h = CGFloat(settings.expandedHeight) + Self.floatingDockReserveHeight + Self.shadowBottomPadding
                 targetSize = CGSize(width: w, height: h)
             }
         }

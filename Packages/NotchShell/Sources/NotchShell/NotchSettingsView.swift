@@ -2,12 +2,14 @@ import NotchCoreKit
 import SwiftUI
 
 struct NotchSettingsView: View {
+    @Environment(\.notchAppearance) private var appearance
     @Bindable var registry: ModuleRegistry
     let onRelayout: () -> Void
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                lookAndAccentSection
                 shellSettingsSection
                 homeCardsVisibilitySection
                 modulesToggleSection
@@ -16,10 +18,10 @@ struct NotchSettingsView: View {
                     section.makeSettingsView()
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(NotchTheme.cardSurface, in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))
+                        .background(NotchTheme.cardFill(for: appearance), in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))
                         .overlay {
                             RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous)
-                                .strokeBorder(NotchTheme.cardBorderGradient, lineWidth: 0.75)
+                                .strokeBorder(NotchTheme.cardBorder(for: appearance), lineWidth: 0.75)
                         }
                 }
             }
@@ -29,9 +31,105 @@ struct NotchSettingsView: View {
         .clipped()
     }
 
+    private var lookAndAccentSection: some View {
+        let accentColor = NotchTheme.accent(for: registry.settings.accentPreset)
+        return VStack(alignment: .leading, spacing: 11) {
+            NotchCardHeader("Look & Accent", icon: "paintpalette.fill", tint: accentColor)
+
+            HStack(spacing: 10) {
+                ForEach(NotchAppearanceMode.allCases) { mode in
+                    let selected = registry.settings.appearanceMode == mode
+                    Button {
+                        withAnimation(NotchTheme.snappySpring) {
+                            registry.settings.appearanceMode = mode
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(mode == .black
+                                          ? AnyShapeStyle(Color.black)
+                                          : AnyShapeStyle(LinearGradient(colors: [Color(red: 0.16, green: 0.24, blue: 0.45), Color(red: 0.45, green: 0.34, blue: 0.26)], startPoint: .topLeading, endPoint: .bottomTrailing)))
+                                    .frame(width: 28, height: 20)
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.6)
+                                    }
+                                Image(systemName: mode == .black ? "moon.fill" : "sparkles")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(mode.displayName)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                Text(mode == .black ? "Pure OLED pitch-black" : "Frosted translucent glass")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(NotchTheme.textSecondary)
+                            }
+                            Spacer()
+                            if selected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(accentColor)
+                            }
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background(
+                            selected ? accentColor.opacity(0.14) : Color.white.opacity(0.05),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(selected ? accentColor.opacity(0.5) : Color.white.opacity(0.08), lineWidth: 0.75)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            HStack(spacing: 10) {
+                Text("Accent")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(NotchTheme.textSecondary)
+                Spacer()
+                ForEach(NotchAccentPreset.allCases) { preset in
+                    let color = NotchTheme.accent(for: preset)
+                    let selected = registry.settings.accentPreset == preset
+                    Button {
+                        withAnimation(NotchTheme.snappySpring) {
+                            registry.settings.accentPreset = preset
+                        }
+                    } label: {
+                        Circle()
+                            .fill(color)
+                            .frame(width: 18, height: 18)
+                            .overlay {
+                                if selected {
+                                    Circle()
+                                        .strokeBorder(Color.white, lineWidth: 2)
+                                        .padding(-3)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .help(preset.displayName)
+                }
+            }
+        }
+        .padding(14)
+        .background(NotchTheme.cardFill(for: appearance), in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous)
+                .strokeBorder(NotchTheme.cardBorder(for: appearance), lineWidth: 0.75)
+        }
+    }
+
     private var shellSettingsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            NotchCardHeader("Notch Shell & Geometry", icon: "menubar.dock.rectangle", tint: NotchTheme.blue)
+        let accentColor = NotchTheme.accent(for: registry.settings.accentPreset)
+        return VStack(alignment: .leading, spacing: 10) {
+            NotchCardHeader("Notch Shell & Geometry", icon: "menubar.dock.rectangle", tint: accentColor)
 
             HStack(spacing: 10) {
                 Text("Width: \(Int(registry.settings.expandedWidth))pt")
@@ -40,7 +138,7 @@ struct NotchSettingsView: View {
                     .frame(width: 96, alignment: .leading)
                 NotchCapsuleBar(
                     value: (registry.settings.expandedWidth - 820) / (1080 - 820),
-                    tint: NotchTheme.blue,
+                    tint: accentColor,
                     height: 5
                 ) { ratio in
                     registry.settings.expandedWidth = (820 + ratio * (1080 - 820)).rounded()
@@ -54,11 +152,11 @@ struct NotchSettingsView: View {
                     .foregroundStyle(NotchTheme.textSecondary)
                     .frame(width: 96, alignment: .leading)
                 NotchCapsuleBar(
-                    value: (registry.settings.expandedHeight - 320) / (580 - 320),
-                    tint: NotchTheme.blue,
+                    value: (registry.settings.expandedHeight - 320) / (560 - 320),
+                    tint: accentColor,
                     height: 5
                 ) { ratio in
-                    registry.settings.expandedHeight = (320 + ratio * (580 - 320)).rounded()
+                    registry.settings.expandedHeight = (320 + ratio * (560 - 320)).rounded()
                     onRelayout()
                 }
             }
@@ -85,10 +183,10 @@ struct NotchSettingsView: View {
             .foregroundStyle(.white.opacity(0.9))
         }
         .padding(14)
-        .background(NotchTheme.cardSurface, in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))
+        .background(NotchTheme.cardFill(for: appearance), in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous)
-                .strokeBorder(NotchTheme.cardBorderGradient, lineWidth: 0.75)
+                .strokeBorder(NotchTheme.cardBorder(for: appearance), lineWidth: 0.75)
         }
     }
 
@@ -123,10 +221,10 @@ struct NotchSettingsView: View {
             }
         }
         .padding(14)
-        .background(NotchTheme.cardSurface, in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))
+        .background(NotchTheme.cardFill(for: appearance), in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous)
-                .strokeBorder(NotchTheme.cardBorderGradient, lineWidth: 0.75)
+                .strokeBorder(NotchTheme.cardBorder(for: appearance), lineWidth: 0.75)
         }
     }
 
@@ -159,10 +257,10 @@ struct NotchSettingsView: View {
             }
         }
         .padding(14)
-        .background(NotchTheme.cardSurface, in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))
+        .background(NotchTheme.cardFill(for: appearance), in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous)
-                .strokeBorder(NotchTheme.cardBorderGradient, lineWidth: 0.75)
+                .strokeBorder(NotchTheme.cardBorder(for: appearance), lineWidth: 0.75)
         }
     }
 }

@@ -121,6 +121,94 @@ public enum HookConfigInstaller {
         try updated.write(to: configURL, atomically: true, encoding: .utf8)
     }
 
+    // MARK: - Antigravity (~/.gemini/config/hooks.json)
+
+    private static let antigravityHookKey = "notchcore"
+
+    public static func isAntigravityInstalled(hooksURL: URL) -> Bool {
+        guard let data = try? Data(contentsOf: hooksURL),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        return root[antigravityHookKey] != nil
+    }
+
+    public static func installAntigravityHooks(hooksURL: URL, hookBinaryPath: String) throws {
+        try FileManager.default.createDirectory(at: hooksURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        var root: [String: Any] = [:]
+        if FileManager.default.fileExists(atPath: hooksURL.path) {
+            try createBackupIfNeeded(for: hooksURL)
+            let data = try Data(contentsOf: hooksURL)
+            if let existing = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                root = existing
+            }
+        }
+
+        let bin = quoted(hookBinaryPath)
+        let notchCoreHook: [String: Any] = [
+            "enabled": true,
+            "SessionStart": [
+                [
+                    "type": "command",
+                    "command": "\(bin) antigravity --event SessionStart",
+                    "timeout": 10
+                ]
+            ],
+            "PreInvocation": [
+                [
+                    "type": "command",
+                    "command": "\(bin) antigravity --event PreInvocation",
+                    "timeout": 10
+                ]
+            ],
+            "PreToolUse": [
+                [
+                    "matcher": "*",
+                    "hooks": [
+                        [
+                            "type": "command",
+                            "command": "\(bin) antigravity --event PreToolUse",
+                            "timeout": 120
+                        ]
+                    ]
+                ]
+            ],
+            "PostToolUse": [
+                [
+                    "matcher": "*",
+                    "hooks": [
+                        [
+                            "type": "command",
+                            "command": "\(bin) antigravity --event PostToolUse",
+                            "timeout": 10
+                        ]
+                    ]
+                ]
+            ],
+            "Stop": [
+                [
+                    "type": "command",
+                    "command": "\(bin) antigravity --event Stop",
+                    "timeout": 10
+                ]
+            ]
+        ]
+
+        root[antigravityHookKey] = notchCoreHook
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        try out.write(to: hooksURL, options: .atomic)
+    }
+
+    public static func uninstallAntigravityHooks(hooksURL: URL) throws {
+        guard FileManager.default.fileExists(atPath: hooksURL.path) else { return }
+        let data = try Data(contentsOf: hooksURL)
+        guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        root.removeValue(forKey: antigravityHookKey)
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        try out.write(to: hooksURL, options: .atomic)
+    }
+
     private static func removeCodexBlock(from content: String) -> String {
         guard let startRange = content.range(of: codexStartMarker),
               let endRange = content.range(of: codexEndMarker, range: startRange.upperBound..<content.endIndex) else {

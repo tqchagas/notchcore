@@ -6,7 +6,7 @@ import SwiftUI
 
 @MainActor
 @Observable
-public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardProvider, NotchTabSectionProvider, SettingsSectionProvider {
+public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardProvider, NotchTabSectionProvider, SettingsSectionProvider, HeaderQuotaBadgeProvider {
     public let id = "ai-usage"
     public let displayName = "AI Usage Tracker"
     public let iconSystemName = "chart.bar.xaxis"
@@ -60,6 +60,7 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
         self.toastStream = t.stream
         self.toastContinuation = t.continuation
         let home = FileManager.default.homeDirectoryForCurrentUser
+        let antigravity = AntigravityUsageProvider()
         let claude = LocalJSONLUsageProvider(
             providerID: "claude",
             displayName: "Claude Code",
@@ -75,6 +76,7 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
         let copilot = CopilotUsageProvider(keychain: keychain)
 
         self.providers = [
+            "antigravity": antigravity,
             "claude": claude,
             "codex": codex,
             "gemini": gemini,
@@ -241,6 +243,32 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
         }
     }
 
+    /// Compact 5h/7d header pills (e.g. `5h 55%`, `7d 81%`) for the Agents tab header.
+    public func currentHeaderQuotaBadges() -> [HeaderQuotaBadge] {
+        guard let top = snapshots.first(where: { $0.id == "antigravity" && ($0.windowUsedRatio > 0 || $0.secondaryWindowUsedRatio != nil) })
+            ?? snapshots.first(where: { $0.windowUsedRatio > 0 || $0.secondaryWindowUsedRatio != nil })
+            ?? snapshots.first else {
+            return []
+        }
+        var pills: [HeaderQuotaBadge] = [
+            HeaderQuotaBadge(
+                id: "\(top.id)-5h",
+                label: "5h",
+                percent: Int(round(top.windowUsedRatio * 100)),
+                ratio: top.windowUsedRatio
+            )
+        ]
+        if let sec = top.secondaryWindowUsedRatio {
+            pills.append(HeaderQuotaBadge(
+                id: "\(top.id)-7d",
+                label: "7d",
+                percent: Int(round(sec * 100)),
+                ratio: sec
+            ))
+        }
+        return pills
+    }
+
     public func makeHomeCardView() -> AnyView {
         AnyView(AIUsageHomeCardView(module: self))
     }
@@ -263,6 +291,16 @@ private struct AIUsageHomeCardView: View {
         if ratio >= 0.90 { return NotchTheme.red }
         if ratio >= 0.70 { return NotchTheme.amber }
         return NotchTheme.blue
+    }
+
+    private static func formatCompactTokens(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.1fM", Double(count) / 1_000_000.0)
+        }
+        if count >= 1_000 {
+            return String(format: "%.0fK", Double(count) / 1_000.0)
+        }
+        return "\(count)"
     }
 
     var body: some View {
@@ -320,6 +358,16 @@ private struct AIUsageSectionView: View {
         if ratio >= 0.90 { return NotchTheme.red }
         if ratio >= 0.70 { return NotchTheme.amber }
         return NotchTheme.blue
+    }
+
+    private static func formatCompactTokens(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.1fM", Double(count) / 1_000_000.0)
+        }
+        if count >= 1_000 {
+            return String(format: "%.0fK", Double(count) / 1_000.0)
+        }
+        return "\(count)"
     }
 
     var body: some View {
@@ -401,10 +449,37 @@ private struct AIUsageSectionView: View {
                         }
                     }
 
-                    if let note = snap.statusNote {
-                        Text(note)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(NotchTheme.textSecondary)
+                    ForEach(snap.extraBuckets.filter { !$0.isDisabled }) { bucket in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(bucket.label)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(NotchTheme.textSecondary)
+                                Spacer()
+                                Text("\(Int(round(bucket.usedRatio * 100)))%")
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(meterColor(for: bucket.usedRatio))
+                                if let reset = bucket.resetCountdownText {
+                                    Text("• reset \(reset)")
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(NotchTheme.textTertiary)
+                                }
+                            }
+                            NotchCapsuleBar(value: bucket.usedRatio, tint: meterColor(for: bucket.usedRatio), height: 4.5)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        if let note = snap.statusNote {
+                            Text(note)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(NotchTheme.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        if snap.tokensToday > 0 {
+                            NotchMicroBadge("\(Self.formatCompactTokens(snap.tokensToday)) tok today", tint: NotchTheme.cyan)
+                        }
                     }
                 }
                 .padding(10)

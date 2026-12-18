@@ -1,10 +1,43 @@
 import Foundation
 
+public enum NotchAppearanceMode: String, CaseIterable, Identifiable, Sendable {
+    case black
+    case liquidGlass
+
+    public var id: String { rawValue }
+    public var displayName: String {
+        switch self {
+        case .black: return "Black"
+        case .liquidGlass: return "Liquid Glass"
+        }
+    }
+}
+
+public enum NotchAccentPreset: String, CaseIterable, Identifiable, Sendable {
+    case mint
+    case purple
+    case blue
+    case amber
+    case rose
+    case white
+
+    public var id: String { rawValue }
+    public var displayName: String {
+        rawValue.capitalized
+    }
+}
+
 @MainActor
 @Observable
 public final class SettingsStore {
     private let defaults: UserDefaults
 
+    public var appearanceMode: NotchAppearanceMode {
+        didSet { defaults.set(appearanceMode.rawValue, forKey: Keys.appearanceMode) }
+    }
+    public var accentPreset: NotchAccentPreset {
+        didSet { defaults.set(accentPreset.rawValue, forKey: Keys.accentPreset) }
+    }
     public var expandedWidth: Double {
         didSet { defaults.set(expandedWidth, forKey: Keys.expandedWidth) }
     }
@@ -46,6 +79,8 @@ public final class SettingsStore {
     }
 
     private enum Keys {
+        static let appearanceMode = "notchcore.shell.appearanceMode"
+        static let accentPreset = "notchcore.shell.accentPreset"
         static let expandedWidth = "notchcore.shell.expandedWidth"
         static let expandedHeight = "notchcore.shell.expandedHeight"
         static let virtualPillWidth = "notchcore.shell.virtualPillWidth"
@@ -63,8 +98,10 @@ public final class SettingsStore {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        self.expandedWidth = max(840, defaults.object(forKey: Keys.expandedWidth) as? Double ?? 840)
-        self.expandedHeight = max(410, defaults.object(forKey: Keys.expandedHeight) as? Double ?? 410)
+        self.appearanceMode = NotchAppearanceMode(rawValue: defaults.string(forKey: Keys.appearanceMode) ?? "") ?? .black
+        self.accentPreset = NotchAccentPreset(rawValue: defaults.string(forKey: Keys.accentPreset) ?? "") ?? .mint
+        self.expandedWidth = max(840, defaults.object(forKey: Keys.expandedWidth) as? Double ?? 860)
+        self.expandedHeight = max(360, defaults.object(forKey: Keys.expandedHeight) as? Double ?? 370)
         self.virtualPillWidth = defaults.object(forKey: Keys.virtualPillWidth) as? Double ?? 210
         self.virtualPillVerticalOffset = defaults.object(forKey: Keys.virtualPillVerticalOffset) as? Double ?? 6
         self.hideVirtualPillInFullscreen = defaults.object(forKey: Keys.hideVirtualPillInFullscreen) as? Bool ?? false
@@ -73,9 +110,12 @@ public final class SettingsStore {
         self.autoCollapseOnOutsideClick = defaults.object(forKey: Keys.autoCollapseOnOutsideClick) as? Bool ?? true
         self.maxVisibleLiveActivitySlots = defaults.object(forKey: Keys.maxVisibleLiveActivitySlots) as? Int ?? 3
         self.targetDisplayID = UInt32(defaults.integer(forKey: Keys.targetDisplayID))
-        var order = defaults.stringArray(forKey: Keys.aiProviderOrder) ?? ["claude", "codex", "gemini", "cursor", "copilot"]
+        var order = defaults.stringArray(forKey: Keys.aiProviderOrder) ?? ["antigravity", "codex", "claude", "gemini", "cursor", "copilot"]
+        if !order.contains("antigravity") {
+            order.insert("antigravity", at: 0)
+        }
         if !order.contains("gemini") {
-            let insertIdx = min(2, order.count)
+            let insertIdx = min(3, order.count)
             order.insert("gemini", at: insertIdx)
         }
         self.aiProviderOrder = order

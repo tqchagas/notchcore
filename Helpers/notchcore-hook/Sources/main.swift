@@ -43,6 +43,9 @@ struct NotchCoreHookCLI {
         let socketPath = defaultSocketPath()
         guard let fd = connectWithTimeout(path: socketPath, timeoutMs: 250) else {
             // Fail-safe: never block or break user's CLI / shell if NotchCore is closed.
+            if source == "antigravity" && event == "PreToolUse" {
+                FileHandle.standardOutput.write(Data("{\"decision\":\"allow\"}\n".utf8))
+            }
             exit(0)
         }
         defer { close(fd) }
@@ -90,12 +93,22 @@ struct NotchCoreHookCLI {
             if let line = String(data: responseData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !line.isEmpty {
                 FileHandle.standardOutput.write(Data((line + "\n").utf8))
+            } else if source == "antigravity" && event == "PreToolUse" {
+                FileHandle.standardOutput.write(Data("{\"decision\":\"allow\"}\n".utf8))
             }
+        } else if source == "antigravity" {
+            FileHandle.standardOutput.write(Data("{}\n".utf8))
         }
     }
 
     private static func isBlockingEvent(source: String, event: String) -> Bool {
-        source == "claude" && (event == "PermissionRequest" || event == "AskUserQuestion")
+        if source == "claude" && (event == "PermissionRequest" || event == "AskUserQuestion") {
+            return true
+        }
+        if source == "antigravity" && event == "PreToolUse" {
+            return true
+        }
+        return false
     }
 
     private static func value(for flag: String, in args: [String]) -> String? {

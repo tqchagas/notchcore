@@ -33,8 +33,10 @@ public final class NotchShellViewModel {
     }
 
     public func availableTabIDs() -> [String] {
-        var ids = ["home", "ai"]
-        ids.append(contentsOf: registry.tabs.map(\.tabID))
+        var ids = ["home", "ai", "tools", "clipboard", "terminal", "process-killer", "screenshots"]
+        for tab in registry.tabs where !ids.contains(tab.tabID) {
+            ids.append(tab.tabID)
+        }
         ids.append("settings")
         return ids
     }
@@ -58,6 +60,7 @@ public final class NotchShellViewModel {
             return true
         }
         guard presentation == .expanded else { return false }
+        if selectedTabID == "tools" { return true }
         return registry.tabs.first(where: { $0.tabID == selectedTabID })?.requiresKeyFocus ?? false
     }
 }

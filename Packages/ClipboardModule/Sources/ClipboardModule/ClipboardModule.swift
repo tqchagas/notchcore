@@ -238,20 +238,36 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
 
 private enum ClipboardFilter: String, CaseIterable {
     case all = "All"
-    case pinned = "Pinned"
+    case text = "Text"
     case links = "Links"
     case colors = "Colors"
     case images = "Images"
+    case pinned = "Pinned"
+
+    var iconSystemName: String? {
+        switch self {
+        case .all: return nil
+        case .text: return "textformat"
+        case .links: return "link"
+        case .colors: return "eyedropper"
+        case .images: return "photo"
+        case .pinned: return "star"
+        }
+    }
 }
 
 private struct ClipboardTabView: View {
+    @Environment(\.notchAppearance) private var appearance
+    @Environment(\.notchAccent) private var accentPreset
     @Bindable var module: ClipboardModule
     @State private var filter: ClipboardFilter = .all
+    @State private var useListLayout: Bool = false
 
     private var filteredEntries: [ClipboardEntry] {
         module.entries.filter { entry in
             switch filter {
             case .all: return true
+            case .text: return entry.kind == .text
             case .pinned: return entry.isPinned
             case .images: return entry.kind == .image
             case .links:
@@ -269,52 +285,283 @@ private struct ClipboardTabView: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                TextField("Search clipboard & screenshot OCR...", text: $module.searchQuery)
-                    .textFieldStyle(.roundedBorder)
+        let accent = NotchTheme.accent(for: accentPreset)
+        VStack(spacing: 10) {
+            // NotchClippy Image 2 top strip: search pill + layout toggle on left, filter chips on right
+            HStack(spacing: 8) {
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(NotchTheme.textSecondary)
+                    TextField("Search clipboard & OCR...", text: $module.searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white)
+                    if !module.searchQuery.isEmpty {
+                        Button {
+                            module.searchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(NotchTheme.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .frame(width: 240)
+                .background(Color.white.opacity(0.08), in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
+                }
+
+                Button {
+                    withAnimation(NotchTheme.snappySpring) {
+                        useListLayout.toggle()
+                    }
+                } label: {
+                    Image(systemName: useListLayout ? "rectangle.grid.1x2" : "square.grid.2x2")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .frame(width: 28, height: 28)
+                        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help(useListLayout ? "Switch to Carousel Cards" : "Switch to List View")
+
+                Spacer()
+
+                HStack(spacing: 4) {
+                    ForEach(ClipboardFilter.allCases, id: \.self) { f in
+                        let selected = filter == f
+                        Button {
+                            withAnimation(NotchTheme.snappySpring) { filter = f }
+                        } label: {
+                            Group {
+                                if let icon = f.iconSystemName {
+                                    Image(systemName: icon)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .frame(width: 28, height: 26)
+                                } else {
+                                    Text(f.rawValue)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 26)
+                                }
+                            }
+                            .foregroundStyle(selected ? accent : .white.opacity(0.65))
+                            .background(selected ? Color.white.opacity(0.14) : Color.clear, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help(f.rawValue)
+                    }
+                }
+
                 Button("Clear") {
                     Task { await module.clearUnpinned() }
                 }
-                .controlSize(.small)
+                .buttonStyle(NotchPillButtonStyle())
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
+            .padding(.horizontal, 14)
 
-            HStack(spacing: 6) {
-                ForEach(ClipboardFilter.allCases, id: \.self) { f in
-                    Button(f.rawValue) {
-                        filter = f
-                    }
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(filter == f ? .white : .white.opacity(0.65))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(filter == f ? Color.white.opacity(0.18) : Color.white.opacity(0.06), in: Capsule())
-                    .buttonStyle(.plain)
+            if filteredEntries.isEmpty {
+                Spacer()
+                VStack(spacing: 6) {
+                    Image(systemName: "doc.on.clipboard")
+                        .font(.system(size: 24))
+                        .foregroundStyle(NotchTheme.textTertiary)
+                    Text("No matching clipboard items")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(NotchTheme.textSecondary)
                 }
                 Spacer()
-            }
-            .padding(.horizontal, 12)
-
-            ScrollView {
-                LazyVStack(spacing: 8) {
-                    ForEach(filteredEntries) { entry in
-                        ClipboardRowView(entry: entry) {
-                            module.copyEntry(entry)
-                        } onTogglePin: {
-                            Task { await module.togglePin(entry) }
+            } else if useListLayout {
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(filteredEntries) { entry in
+                            ClipboardRowView(entry: entry) {
+                                module.copyEntry(entry)
+                            } onTogglePin: {
+                                Task { await module.togglePin(entry) }
+                            }
                         }
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
                 }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 12)
+            } else {
+                // HORIZONTAL RICH CARD CAROUSEL (NotchClippy Image 2)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 11) {
+                        ForEach(filteredEntries) { entry in
+                            ClipboardCarouselCardView(entry: entry) {
+                                module.copyEntry(entry)
+                            } onTogglePin: {
+                                Task { await module.togglePin(entry) }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
+                }
             }
         }
     }
 }
 
+private struct ClipboardCarouselCardView: View {
+    @Environment(\.notchAppearance) private var appearance
+    let entry: ClipboardEntry
+    let onCopy: () -> Void
+    let onTogglePin: () -> Void
+    @State private var isHovering = false
+
+    private static func relativeAge(from date: Date) -> String {
+        let secs = max(0, Int(Date().timeIntervalSince(date)))
+        if secs < 60 { return "now" }
+        if secs < 3600 { return "\(secs / 60)m" }
+        if secs < 86400 { return "\(secs / 3600)h" }
+        return "\(secs / 86400)d"
+    }
+
+    var body: some View {
+        let actions = entry.kind == .text ? SmartActionDetector.detect(in: entry.plainText) : []
+        let hexSwatch: String? = actions.compactMap {
+            if case .colorHex(let h) = $0 { return h }
+            return nil
+        }.first
+        let urlTarget: URL? = actions.compactMap {
+            if case .url(let u) = $0 { return u }
+            return nil
+        }.first
+
+        let kindIcon: String = {
+            if entry.kind == .image { return "photo" }
+            if hexSwatch != nil { return "eyedropper" }
+            if urlTarget != nil { return "link" }
+            return "textformat"
+        }()
+
+        let kindFooter: String = {
+            if entry.kind == .image { return "Screenshot / Image" }
+            if hexSwatch != nil { return "Color Swatch" }
+            if urlTarget != nil { return "Link" }
+            let words = entry.plainText.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+            return words > 1 ? "\(words) words · \(entry.plainText.count) ch" : "Text"
+        }()
+
+        VStack(alignment: .leading, spacing: 10) {
+            // Card Top Meta: type icon + age + pin star
+            HStack {
+                Image(systemName: kindIcon)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(NotchTheme.textSecondary)
+                Spacer()
+                Text(Self.relativeAge(from: entry.createdAt))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(NotchTheme.textSecondary)
+                Button(action: onTogglePin) {
+                    Image(systemName: entry.isPinned ? "star.fill" : "star")
+                        .font(.system(size: 11))
+                        .foregroundStyle(entry.isPinned ? NotchTheme.amber : NotchTheme.textTertiary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            // Card Body: Rich Preview
+            if entry.kind == .image, let path = entry.imagePath, let img = NSImage(contentsOfFile: path) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(height: 92)
+                        .frame(maxWidth: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    Text("\(Int(img.size.width)) × \(Int(img.size.height))")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(NotchTheme.textSecondary)
+                }
+            } else if let hex = hexSwatch, let swatchColor = Color(hexString: hex) {
+                VStack(alignment: .leading, spacing: 8) {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(swatchColor)
+                        .frame(height: 82)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+                        }
+                    Text(hex.uppercased())
+                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white)
+                }
+            } else if let url = urlTarget {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(entry.pageTitle ?? url.host ?? url.absoluteString)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    Text(url.path.isEmpty ? url.absoluteString : url.path)
+                        .font(.system(size: 11))
+                        .foregroundStyle(NotchTheme.textSecondary)
+                        .lineLimit(3)
+                }
+            } else {
+                let looksLikeCode = entry.plainText.contains("{") || entry.plainText.contains("func ") || entry.plainText.contains("const ")
+                Text(entry.plainText)
+                    .font(.system(size: 11.5, design: looksLikeCode ? .monospaced : .default))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(6)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+
+            Spacer(minLength: 4)
+
+            // Card Footer: source/type + smart quick action
+            HStack(spacing: 6) {
+                Text(kindFooter)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(NotchTheme.textSecondary)
+                    .lineLimit(1)
+                Spacer()
+                if let url = urlTarget {
+                    Button {
+                        NSWorkspace.shared.open(url)
+                    } label: {
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .padding(5)
+                            .background(Color.white.opacity(0.12), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open URL")
+                }
+            }
+        }
+        .padding(13)
+        .frame(width: 178, height: 210, alignment: .topLeading)
+        .background(
+            NotchTheme.cardFill(for: appearance, hovered: isHovering),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    isHovering ? Color.white.opacity(0.24) : Color.white.opacity(0.09),
+                    lineWidth: 0.75
+                )
+        }
+        .scaleEffect(isHovering ? 1.015 : 1.0)
+        .animation(.easeOut(duration: 0.14), value: isHovering)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onCopy)
+        .onHover { isHovering = $0 }
+    }
+}
+
 private struct ClipboardRowView: View {
+    @Environment(\.notchAppearance) private var appearance
     let entry: ClipboardEntry
     let onCopy: () -> Void
     let onTogglePin: () -> Void
@@ -377,8 +624,7 @@ private struct ClipboardRowView: View {
                                 Label(action.label, systemImage: action.iconSystemName)
                                     .font(.caption2)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                            .buttonStyle(NotchPillButtonStyle())
                         }
                     }
                 }
@@ -387,14 +633,18 @@ private struct ClipboardRowView: View {
             Spacer()
 
             Button(action: onTogglePin) {
-                Image(systemName: entry.isPinned ? "pin.fill" : "pin")
+                Image(systemName: entry.isPinned ? "star.fill" : "star")
                     .font(.caption)
-                    .foregroundStyle(entry.isPinned ? .yellow : .white.opacity(0.5))
+                    .foregroundStyle(entry.isPinned ? NotchTheme.amber : .white.opacity(0.5))
             }
             .buttonStyle(.plain)
         }
-        .padding(8)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+        .padding(10)
+        .background(NotchTheme.cardFill(for: appearance), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6)
+        }
         .contentShape(Rectangle())
         .onTapGesture(perform: onCopy)
     }

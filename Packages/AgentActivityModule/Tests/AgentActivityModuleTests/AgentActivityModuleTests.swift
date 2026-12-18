@@ -74,4 +74,41 @@ struct AgentActivityModuleTests {
         await module.handleBrokerEvent(.clientDisconnected(correlationId: "req-42"))
         #expect(module.pendingApproval == nil)
     }
+
+    @Test("Antigravity hooks.json installer preserves other hooks and handles PreToolUse approval")
+    @MainActor
+    func antigravityHooksAndApproval() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let hooksURL = dir.appendingPathComponent("hooks.json")
+        try #"{"lint-checker":{"enabled":true}}"#.write(to: hooksURL, atomically: true, encoding: .utf8)
+
+        try HookConfigInstaller.installAntigravityHooks(hooksURL: hooksURL, hookBinaryPath: "/Applications/NotchCore.app/Contents/Helpers/notchcore-hook")
+        #expect(HookConfigInstaller.isAntigravityInstalled(hooksURL: hooksURL))
+
+        try HookConfigInstaller.uninstallAntigravityHooks(hooksURL: hooksURL)
+        #expect(!HookConfigInstaller.isAntigravityInstalled(hooksURL: hooksURL))
+        let remaining = try String(contentsOf: hooksURL, encoding: .utf8)
+        #expect(remaining.contains("lint-checker"))
+
+        let broker = LocalIPCBroker()
+        let module = AgentActivityModule(ipcBroker: broker)
+        module.antigravityApprovalPolicy = .shellCommands
+
+        let agyPreTool = IPCEnvelope(
+            source: "antigravity",
+            event: "PreToolUse",
+            mode: .request,
+            correlationId: "agy-99",
+            payload: ["raw": #"{"conversationId":"conv-1","cwd":"/Users/dev/notch","modelName":"Gemini 4 Neon","lastUserInput":"Run tests","toolCall":{"id":"t1","name":"run_command","args":{"CommandLine":"swift test"}}}"#]
+        )
+        await module.handleBrokerEvent(.envelope(agyPreTool))
+        #expect(module.pendingApproval?.id == "agy-99")
+        #expect(module.sessions.first?.source == "antigravity")
+        #expect(module.sessions.first?.projectName == "notch")
+        #expect(module.sessions.first?.status == .waitingApproval)
+        #expect(module.hasAttentionNeeded)
+    }
 }

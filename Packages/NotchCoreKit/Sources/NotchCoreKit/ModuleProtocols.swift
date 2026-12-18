@@ -227,3 +227,28 @@ public protocol SettingsSectionProvider: NotchModule {
     var settingsOrder: Int { get }
     func makeSettingsView() -> AnyView
 }
+
+public struct HeaderQuotaBadge: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let percent: Int
+    public let ratio: Double
+
+    public init(id: String, label: String, percent: Int, ratio: Double) {
+        self.id = id
+        self.label = label
+        self.percent = percent
+        self.ratio = ratio
+    }
+}
+
+@MainActor
+public protocol HeaderQuotaBadgeProvider: NotchModule {
+    func currentHeaderQuotaBadges() -> [HeaderQuotaBadge]
+}
+
+@MainActor
+public protocol TabAttentionProvider: NotchModule {
+    var attentionTabID: String { get }
+    var hasAttentionNeeded: Bool { get }
+}

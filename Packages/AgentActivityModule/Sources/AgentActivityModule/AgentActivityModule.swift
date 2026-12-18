@@ -1,6 +1,119 @@
+import AppKit
 import Foundation
 import NotchCoreKit
 import SwiftUI
+
+public enum AgentSessionStatus: String, Equatable, Sendable {
+    case waitingApproval
+    case waitingForUser
+    case running
+    case finished
+
+    public var label: String {
+        switch self {
+        case .waitingApproval: return "is waiting for approval"
+        case .waitingForUser: return "is waiting for you"
+        case .running: return "running"
+        case .finished: return "Finished"
+        }
+    }
+}
+
+public enum AgentStepState: String, Equatable, Sendable {
+    case running
+    case done
+    case failed
+}
+
+public struct AgentSessionStep: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let toolName: String
+    public let detail: String
+    public var state: AgentStepState
+    public let timestamp: Date
+
+    public init(
+        id: String = UUID().uuidString,
+        toolName: String,
+        detail: String,
+        state: AgentStepState = .running,
+        timestamp: Date = Date()
+    ) {
+        self.id = id
+        self.toolName = toolName
+        self.detail = detail
+        self.state = state
+        self.timestamp = timestamp
+    }
+}
+
+public struct AgentSession: Identifiable, Equatable, Sendable {
+    public let id: String
+    public var source: String // "antigravity", "claude", "codex"
+    public var projectName: String
+    public var title: String
+    public var modelName: String?
+    public var status: AgentSessionStatus
+    public var steps: [AgentSessionStep]
+    public var startedAt: Date
+    public var updatedAt: Date
+    public var turnCostUSD: Double
+    public var pendingApproval: PendingAgentApproval?
+
+    public init(
+        id: String,
+        source: String,
+        projectName: String,
+        title: String,
+        modelName: String? = nil,
+        status: AgentSessionStatus = .running,
+        steps: [AgentSessionStep] = [],
+        startedAt: Date = Date(),
+        updatedAt: Date = Date(),
+        turnCostUSD: Double = 0,
+        pendingApproval: PendingAgentApproval? = nil
+    ) {
+        self.id = id
+        self.source = source
+        self.projectName = projectName
+        self.title = title
+        self.modelName = modelName
+        self.status = status
+        self.steps = steps
+        self.startedAt = startedAt
+        self.updatedAt = updatedAt
+        self.turnCostUSD = turnCostUSD
+        self.pendingApproval = pendingApproval
+    }
+}
+
+public enum AntigravityApprovalPolicy: String, CaseIterable, Identifiable, Sendable {
+    case monitorOnly
+    case shellCommands
+    case writesAndCommands
+
+    public var id: String { rawValue }
+    public var label: String {
+        switch self {
+        case .monitorOnly: return "Monitor Only"
+        case .shellCommands: return "Shell Commands"
+        case .writesAndCommands: return "Shell & File Edits"
+        }
+    }
+
+    public func requiresApproval(toolName: String) -> Bool {
+        let lower = toolName.lowercased()
+        switch self {
+        case .monitorOnly:
+            return false
+        case .shellCommands:
+            return lower == "run_command" || lower == "bash" || lower == "shell"
+        case .writesAndCommands:
+            return lower == "run_command" || lower == "bash" || lower == "shell"
+                || lower == "write_file" || lower == "edit_file"
+        }
+    }
+}
 
 public struct AgentTurnEntry: Identifiable, Equatable, Sendable {
     public let id: String
@@ -57,7 +170,7 @@ public struct PendingAgentApproval: Identifiable, Equatable, Sendable {
 
 @MainActor
 @Observable
-public final class AgentActivityModule: LiveActivityProvider, PeekContentProvider, InteractiveOverlayProvider, HomeCardProvider, NotchTabSectionProvider, SettingsSectionProvider {
+public final class AgentActivityModule: LiveActivityProvider, PeekContentProvider, InteractiveOverlayProvider, ToastProvider, HomeCardProvider, NotchTabSectionProvider, SettingsSectionProvider, TabAttentionProvider {
     public let id = "agent-activity"
     public let displayName = "Agent Activity"
     public let iconSystemName = "cpu"
@@ -65,16 +178,30 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     public private(set) var state: ModuleState = .stopped
     public let isEnabledByDefault = true
 
-    public let defaultCardOrder = 20
-    public let cardSize: HomeCardSize = .compact
+    public let defaultCardOrder = 5
+    public let cardSize: HomeCardSize = .wide
     public let targetTab: SharedTabHost = .ai
-    public let defaultSectionOrder = 20
+    public let defaultSectionOrder = 5
     public let settingsOrder = 20
 
+    public private(set) var sessions: [AgentSession] = []
+    public var selectedSessionID: String?
     public private(set) var recentEntries: [AgentTurnEntry] = []
     public private(set) var activeTool: String?
     public private(set) var latestTurnCostUSD: Double = 0
     public private(set) var pendingApproval: PendingAgentApproval?
+
+    public var antigravityApprovalPolicy: AntigravityApprovalPolicy = .shellCommands {
+        didSet {
+            UserDefaults.standard.set(antigravityApprovalPolicy.rawValue, forKey: "notchcore.agents.agyApprovalPolicy")
+        }
+    }
+
+    public let attentionTabID = "ai"
+
+    public var hasAttentionNeeded: Bool {
+        pendingApproval != nil || sessions.contains(where: { $0.status == .waitingApproval || $0.status == .waitingForUser })
+    }
 
     private let ipcBroker: LocalIPCBroker
     private let pricingCatalog = ModelPricingCatalog.default
@@ -86,19 +213,30 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     @ObservationIgnored private var overlayContinuation: AsyncStream<OverlayRequest?>.Continuation?
     @ObservationIgnored public let overlayStream: AsyncStream<OverlayRequest?>
 
+    @ObservationIgnored private var toastContinuation: AsyncStream<NotchToast>.Continuation?
+    @ObservationIgnored public let toastStream: AsyncStream<NotchToast>
+
     public init(ipcBroker: LocalIPCBroker) {
         self.ipcBroker = ipcBroker
+        if let raw = UserDefaults.standard.string(forKey: "notchcore.agents.agyApprovalPolicy"),
+           let policy = AntigravityApprovalPolicy(rawValue: raw) {
+            self.antigravityApprovalPolicy = policy
+        }
         let act = AsyncStream.makeStream(of: [LiveActivityItem].self)
         self.activitiesStream = act.stream
         self.activitiesContinuation = act.continuation
         let ov = AsyncStream.makeStream(of: OverlayRequest?.self)
         self.overlayStream = ov.stream
         self.overlayContinuation = ov.continuation
+        let t = AsyncStream.makeStream(of: NotchToast.self)
+        self.toastStream = t.stream
+        self.toastContinuation = t.continuation
     }
 
     public func start() async {
         guard state != .running else { return }
         state = .running
+        seedRecentAntigravitySessions()
         let events = await ipcBroker.events()
         listenTask = Task { [weak self] in
             guard let self else { return }
@@ -123,29 +261,114 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         case .clientDisconnected(let cid):
             if pendingApproval?.id == cid {
                 pendingApproval = nil
+                for idx in sessions.indices where sessions[idx].pendingApproval?.id == cid {
+                    sessions[idx].pendingApproval = nil
+                    sessions[idx].status = .running
+                }
                 overlayContinuation?.yield(nil)
                 publishActivities()
             }
         case .envelope(let env):
-            guard env.source == "claude" || env.source == "codex" else { return }
+            guard env.source == "claude" || env.source == "codex" || env.source == "antigravity" else { return }
             await processEnvelope(env)
         }
     }
 
     private func processEnvelope(_ env: IPCEnvelope) async {
         let rawJSON = Self.parseRawJSON(env.payload["raw"])
-        let toolName = (rawJSON?["tool_name"] as? String)
+        let toolCallObj = rawJSON?["toolCall"] as? [String: Any]
+
+        let toolName = (toolCallObj?["name"] as? String)
+            ?? (rawJSON?["tool_name"] as? String)
             ?? (rawJSON?["tool"] as? String)
             ?? env.event
 
+        let conversationID = (rawJSON?["conversationId"] as? String)
+            ?? (rawJSON?["session_id"] as? String)
+            ?? "\(env.source)-default"
+
+        let cwd = (rawJSON?["cwd"] as? String)
+            ?? ((rawJSON?["workspacePaths"] as? [String])?.first)
+            ?? ""
+        let projectName = cwd.isEmpty ? env.source.capitalized : URL(fileURLWithPath: cwd).lastPathComponent
+
+        let modelName = (rawJSON?["modelName"] as? String)
+            ?? (rawJSON?["model"] as? String)
+
+        let userPrompt = (rawJSON?["lastUserInput"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let detail = Self.extractDetail(from: rawJSON) ?? env.payload["raw"] ?? env.event
+
         var turnCost = latestTurnCostUSD
-        if let transcriptPath = rawJSON?["transcript_path"] as? String {
+        if let transcriptPath = (rawJSON?["transcriptPath"] as? String) ?? (rawJSON?["transcript_path"] as? String) {
             turnCost = Self.computeLatestTurnCost(transcriptPath: transcriptPath, catalog: pricingCatalog)
             latestTurnCostUSD = turnCost
         }
 
-        if env.mode == .request, let cid = env.correlationId {
-            let detail = Self.extractDetail(from: rawJSON) ?? env.payload["raw"] ?? env.event
+        // Handle Antigravity PreToolUse blocking contract strictly per official hooks.md
+        if env.source == "antigravity" && env.event == "PreToolUse" {
+            let lowerTool = toolName.lowercased()
+            let isQuestionTool = lowerTool == "ask_question"
+
+            if isQuestionTool {
+                upsertSession(
+                    id: conversationID,
+                    source: "antigravity",
+                    projectName: projectName,
+                    title: userPrompt,
+                    modelName: modelName,
+                    status: .waitingForUser,
+                    step: AgentSessionStep(toolName: "Question", detail: detail, state: .running),
+                    turnCostUSD: turnCost,
+                    approval: nil
+                )
+                toastContinuation?.yield(NotchToast(
+                    title: "Antigravity has a question",
+                    subtitle: detail,
+                    iconSystemName: "questionmark.bubble.fill",
+                    accentColorName: "orange",
+                    targetTabID: "ai",
+                    duration: 5.0
+                ))
+                // Immediately allow so Antigravity displays its interactive prompt without deadlocking
+                if env.mode == .request, let cid = env.correlationId {
+                    await sendAntigravityDecision("allow", reason: nil, correlationId: cid)
+                }
+                publishActivities()
+                return
+            }
+
+            if env.mode == .request, let cid = env.correlationId {
+                if antigravityApprovalPolicy.requiresApproval(toolName: toolName) {
+                    let approval = PendingAgentApproval(
+                        id: cid,
+                        source: "antigravity",
+                        event: env.event,
+                        toolName: toolName,
+                        detail: detail,
+                        isQuestion: false
+                    )
+                    pendingApproval = approval
+                    upsertSession(
+                        id: conversationID,
+                        source: "antigravity",
+                        projectName: projectName,
+                        title: userPrompt,
+                        modelName: modelName,
+                        status: .waitingApproval,
+                        step: AgentSessionStep(toolName: toolName, detail: detail, state: .running),
+                        turnCostUSD: turnCost,
+                        approval: approval
+                    )
+                    publishApprovalOverlay(approval)
+                    publishActivities()
+                    return
+                } else {
+                    // Fast-path auto-allow (<1ms) while still tracking live tool step!
+                    await sendAntigravityDecision("allow", reason: nil, correlationId: cid)
+                }
+            }
+        } else if env.mode == .request, let cid = env.correlationId {
+            // Claude Code PermissionRequest / AskUserQuestion
             let approval = PendingAgentApproval(
                 id: cid,
                 source: env.source,
@@ -155,26 +378,87 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                 isQuestion: env.event == "AskUserQuestion"
             )
             pendingApproval = approval
+            upsertSession(
+                id: conversationID,
+                source: env.source,
+                projectName: projectName,
+                title: userPrompt,
+                modelName: modelName,
+                status: .waitingApproval,
+                step: AgentSessionStep(toolName: toolName, detail: detail, state: .running),
+                turnCostUSD: turnCost,
+                approval: approval
+            )
             publishApprovalOverlay(approval)
             publishActivities()
             return
         }
 
+        // Non-blocking lifecycle events (SessionStart, PreInvocation, PreToolUse(fast), PostToolUse, Stop, notify)
         switch env.event {
-        case "PreToolUse", "SessionStart":
+        case "SessionStart", "PreInvocation":
+            activeTool = env.source == "antigravity" ? "Thinking" : toolName
+            upsertSession(
+                id: conversationID,
+                source: env.source,
+                projectName: projectName,
+                title: userPrompt,
+                modelName: modelName,
+                status: .running,
+                step: nil,
+                turnCostUSD: turnCost,
+                approval: nil
+            )
+        case "PreToolUse":
             activeTool = toolName
+            upsertSession(
+                id: conversationID,
+                source: env.source,
+                projectName: projectName,
+                title: userPrompt,
+                modelName: modelName,
+                status: .running,
+                step: AgentSessionStep(toolName: toolName, detail: detail, state: .running),
+                turnCostUSD: turnCost,
+                approval: nil
+            )
+        case "PostToolUse":
+            let failed = ((rawJSON?["error"] as? String)?.isEmpty == false)
+            completeLatestStep(sessionID: conversationID, toolName: toolName, failed: failed)
         case "Stop", "notify":
             activeTool = nil
+            let reason = (rawJSON?["terminationReason"] as? String) ?? ""
+            let isError = reason == "ERROR" || ((rawJSON?["error"] as? String)?.isEmpty == false)
+            let newStatus: AgentSessionStatus = isError ? .waitingForUser : .waitingForUser
+            completeAllRunningSteps(sessionID: conversationID, failed: isError)
+            upsertSession(
+                id: conversationID,
+                source: env.source,
+                projectName: projectName,
+                title: userPrompt,
+                modelName: modelName,
+                status: newStatus,
+                step: nil,
+                turnCostUSD: turnCost,
+                approval: nil
+            )
+            toastContinuation?.yield(NotchToast(
+                title: "\(Self.providerLabel(env.source)) · \(projectName)",
+                subtitle: isError ? "Stopped with error — check session" : "Turn finished — waiting for your input",
+                iconSystemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill",
+                accentColorName: isError ? "orange" : "green",
+                targetTabID: "ai",
+                duration: 4.0
+            ))
         default:
             break
         }
 
-        let summary = Self.extractDetail(from: rawJSON) ?? env.event
         let entry = AgentTurnEntry(
             source: env.source,
             event: env.event,
             toolName: toolName,
-            summary: summary,
+            summary: detail,
             turnCostUSD: turnCost
         )
         recentEntries.insert(entry, at: 0)
@@ -187,8 +471,24 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     public func respondToApproval(allow: Bool, answerText: String? = nil) async {
         guard let approval = pendingApproval else { return }
         pendingApproval = nil
+        for idx in sessions.indices where sessions[idx].pendingApproval?.id == approval.id {
+            sessions[idx].pendingApproval = nil
+            sessions[idx].status = allow ? .running : .waitingForUser
+            if !allow, let lastIdx = sessions[idx].steps.indices.last {
+                sessions[idx].steps[lastIdx].state = .failed
+            }
+        }
         overlayContinuation?.yield(nil)
         publishActivities()
+
+        if approval.source == "antigravity" {
+            await sendAntigravityDecision(
+                allow ? "allow" : "deny",
+                reason: allow ? nil : "Denied from NotchCore",
+                correlationId: approval.id
+            )
+            return
+        }
 
         let responseObj: [String: Any]
         if approval.isQuestion {
@@ -214,13 +514,173 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         }
     }
 
+    public func markSessionRead(_ sessionID: String) {
+        if let idx = sessions.firstIndex(where: { $0.id == sessionID }),
+           sessions[idx].status == .waitingForUser {
+            sessions[idx].status = .finished
+        }
+    }
+
+    private func sendAntigravityDecision(_ decision: String, reason: String?, correlationId: String) async {
+        var obj: [String: Any] = ["decision": decision]
+        if let reason {
+            obj["reason"] = reason
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: obj) {
+            await ipcBroker.sendResponse(data, for: correlationId)
+        }
+    }
+
+    private func upsertSession(
+        id: String,
+        source: String,
+        projectName: String,
+        title: String?,
+        modelName: String?,
+        status: AgentSessionStatus,
+        step: AgentSessionStep?,
+        turnCostUSD: Double,
+        approval: PendingAgentApproval?
+    ) {
+        let now = Date()
+        if let idx = sessions.firstIndex(where: { $0.id == id }) {
+            sessions[idx].projectName = projectName
+            if let title, !title.isEmpty {
+                sessions[idx].title = title
+            }
+            if let modelName, !modelName.isEmpty, modelName != "auto" {
+                sessions[idx].modelName = modelName
+            }
+            sessions[idx].status = status
+            sessions[idx].updatedAt = now
+            if turnCostUSD > 0 {
+                sessions[idx].turnCostUSD = turnCostUSD
+            }
+            sessions[idx].pendingApproval = approval
+            if let step {
+                for sIdx in sessions[idx].steps.indices where sessions[idx].steps[sIdx].state == .running {
+                    sessions[idx].steps[sIdx].state = .done
+                }
+                sessions[idx].steps.append(step)
+                if sessions[idx].steps.count > 12 {
+                    sessions[idx].steps.removeFirst(sessions[idx].steps.count - 12)
+                }
+            }
+            let updated = sessions.remove(at: idx)
+            sessions.insert(updated, at: 0)
+        } else {
+            let session = AgentSession(
+                id: id,
+                source: source,
+                projectName: projectName,
+                title: (title?.isEmpty == false ? title! : "\(Self.providerLabel(source)) session"),
+                modelName: (modelName == "auto" ? nil : modelName),
+                status: status,
+                steps: step.map { [$0] } ?? [],
+                startedAt: now,
+                updatedAt: now,
+                turnCostUSD: turnCostUSD,
+                pendingApproval: approval
+            )
+            sessions.insert(session, at: 0)
+            if sessions.count > 12 {
+                sessions.removeLast(sessions.count - 12)
+            }
+        }
+        if selectedSessionID == nil || approval != nil {
+            selectedSessionID = id
+        }
+    }
+
+    private func completeLatestStep(sessionID: String, toolName: String, failed: Bool) {
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        if let sIdx = sessions[idx].steps.lastIndex(where: { $0.toolName == toolName && $0.state == .running }) {
+            sessions[idx].steps[sIdx].state = failed ? .failed : .done
+        }
+        sessions[idx].updatedAt = Date()
+    }
+
+    private func completeAllRunningSteps(sessionID: String, failed: Bool) {
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        for sIdx in sessions[idx].steps.indices where sessions[idx].steps[sIdx].state == .running {
+            sessions[idx].steps[sIdx].state = failed ? .failed : .done
+        }
+    }
+
+    /// Reads recent local documented Antigravity `transcript.jsonl` files so active sessions appear immediately on launch.
+    private func seedRecentAntigravitySessions() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let brainDirs = [
+            home.appendingPathComponent(".gemini/antigravity-cli/brain"),
+            home.appendingPathComponent(".gemini/antigravity/brain")
+        ]
+        let fm = FileManager.default
+        var candidates: [(id: String, url: URL, modDate: Date)] = []
+
+        for root in brainDirs where fm.fileExists(atPath: root.path) {
+            guard let dirs = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { continue }
+            for dir in dirs {
+                let transcript = dir.appendingPathComponent(".system_generated/logs/transcript.jsonl")
+                if let attrs = try? fm.attributesOfItem(atPath: transcript.path),
+                   let mod = attrs[.modificationDate] as? Date {
+                    candidates.append((dir.lastPathComponent, transcript, mod))
+                }
+            }
+        }
+
+        candidates.sort { $0.modDate > $1.modDate }
+        for item in candidates.prefix(3) {
+            guard !sessions.contains(where: { $0.id == item.id }),
+                  let content = try? String(contentsOf: item.url, encoding: .utf8) else { continue }
+            let lines = content.split(separator: "\n").suffix(40)
+            var model: String?
+            var lastPrompt: String?
+            var steps: [AgentSessionStep] = []
+
+            for line in lines {
+                guard let data = line.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                if let m = obj["model"] as? String, !m.isEmpty {
+                    model = m
+                }
+                if (obj["type"] as? String) == "user_input",
+                   let text = obj["content"] as? String, !text.isEmpty {
+                    lastPrompt = text.replacingOccurrences(of: "\n", with: " ")
+                }
+                if let calls = obj["tool_calls"] as? [[String: Any]] {
+                    for call in calls.suffix(3) {
+                        let name = (call["name"] as? String) ?? "tool"
+                        steps.append(AgentSessionStep(toolName: name, detail: name, state: .done, timestamp: item.modDate))
+                    }
+                }
+            }
+
+            let isRecent = Date().timeIntervalSince(item.modDate) < 90
+            let session = AgentSession(
+                id: item.id,
+                source: "antigravity",
+                projectName: "Antigravity",
+                title: lastPrompt.map { String($0.prefix(72)) } ?? "Session \(item.id.prefix(8))",
+                modelName: model,
+                status: isRecent ? .running : .finished,
+                steps: Array(steps.suffix(5)),
+                startedAt: item.modDate,
+                updatedAt: item.modDate
+            )
+            sessions.append(session)
+        }
+        if selectedSessionID == nil {
+            selectedSessionID = sessions.first?.id
+        }
+    }
+
     private func publishActivities() {
         var items: [LiveActivityItem] = []
         if let approval = pendingApproval {
             items.append(LiveActivityItem(
                 id: "agent-approval-\(approval.id)",
                 moduleID: id,
-                title: "\(approval.source.capitalized): \(approval.toolName)",
+                title: "\(Self.providerLabel(approval.source)): \(approval.toolName)",
                 subtitle: "Approval",
                 iconSystemName: "exclamationmark.shield.fill",
                 accentColorName: "orange",
@@ -260,8 +720,8 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     public func makePeekView(for activityID: String) -> AnyView? {
         AnyView(
             HStack(spacing: 8) {
-                Image(systemName: "cpu")
-                    .foregroundStyle(.purple)
+                Image(systemName: "sparkles")
+                    .foregroundStyle(NotchTheme.purple)
                 Text(activeTool ?? "Agent active")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white)
@@ -284,7 +744,25 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     }
 
     public func makeSettingsView() -> AnyView {
-        AnyView(AgentSettingsSectionView())
+        AnyView(AgentSettingsSectionView(module: self))
+    }
+
+    public static func providerLabel(_ source: String) -> String {
+        switch source.lowercased() {
+        case "antigravity": return "Antigravity"
+        case "claude": return "Claude Code"
+        case "codex": return "Codex"
+        default: return source.capitalized
+        }
+    }
+
+    public static func providerIcon(_ source: String) -> String {
+        switch source.lowercased() {
+        case "antigravity": return "sparkle"
+        case "claude": return "sparkles"
+        case "codex": return "terminal.fill"
+        default: return "cpu"
+        }
     }
 
     private static func parseRawJSON(_ raw: String?) -> [String: Any]? {
@@ -294,12 +772,26 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
 
     private static func extractDetail(from json: [String: Any]?) -> String? {
         guard let json else { return nil }
+        // Antigravity camelCase `toolCall.args`
+        if let toolCall = json["toolCall"] as? [String: Any],
+           let args = toolCall["args"] as? [String: Any] {
+            if let cmd = args["CommandLine"] as? String { return cmd }
+            if let cmd = args["command"] as? String { return cmd }
+            if let path = args["Path"] as? String { return URL(fileURLWithPath: path).lastPathComponent }
+            if let path = args["file_path"] as? String { return URL(fileURLWithPath: path).lastPathComponent }
+            if let qs = args["questions"] as? [[String: Any]], let first = qs.first?["question"] as? String {
+                return first
+            }
+            if let q = args["question"] as? String { return q }
+            if let summary = args["toolSummary"] as? String { return summary }
+        }
+        // Claude / Codex snake_case `tool_input`
         if let input = json["tool_input"] as? [String: Any] {
             if let cmd = input["command"] as? String { return cmd }
-            if let path = input["file_path"] as? String { return path }
+            if let path = input["file_path"] as? String { return URL(fileURLWithPath: path).lastPathComponent }
             if let q = input["question"] as? String { return q }
         }
-        return json["message"] as? String
+        return (json["lastUserInput"] as? String) ?? (json["message"] as? String)
     }
 
     private static func computeLatestTurnCost(transcriptPath: String, catalog: ModelPricingCatalog) -> Double {
@@ -321,31 +813,39 @@ private struct AgentApprovalOverlayView: View {
     @State private var answerText = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Image(systemName: "exclamationmark.shield.fill")
-                    .foregroundStyle(.orange)
-                Text("\(approval.source.capitalized) • \(approval.toolName)")
-                    .font(.caption.weight(.semibold))
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Image(systemName: AgentActivityModule.providerIcon(approval.source))
+                    .foregroundStyle(NotchTheme.amber)
+                Text("\(AgentActivityModule.providerLabel(approval.source)) · \(approval.toolName)")
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
                 Spacer()
+                NotchMicroBadge("Approval", tint: NotchTheme.amber)
             }
 
             Text(approval.detail)
                 .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.85))
+                .foregroundStyle(.white.opacity(0.9))
                 .lineLimit(2)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             if approval.isQuestion {
-                HStack {
+                HStack(spacing: 8) {
                     TextField("Type your answer...", text: $answerText)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.caption)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     Button("Send") {
                         onRespond(true, answerText)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.mint, isProminent: true))
                 }
             } else {
                 HStack(spacing: 8) {
@@ -353,101 +853,342 @@ private struct AgentApprovalOverlayView: View {
                     Button("Deny") {
                         onRespond(false, nil)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(NotchPillButtonStyle())
                     Button("Allow") {
                         onRespond(true, nil)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
-                    .controlSize(.small)
+                    .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.mint, isProminent: true))
                 }
             }
         }
-        .padding(10)
-        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(11)
+        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
+        }
     }
 }
 
+/// NotchClippy-inspired Home card for Agents with inline Deny / Allow interaction controls.
 private struct AgentHomeCardView: View {
     let module: AgentActivityModule
 
+    private func statusColor(_ status: AgentSessionStatus) -> Color {
+        switch status {
+        case .waitingApproval, .waitingForUser: return NotchTheme.amber
+        case .running: return NotchTheme.mint
+        case .finished: return NotchTheme.textTertiary
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            NotchCardHeader("Agents", icon: "cpu", tint: NotchTheme.purple) {
-                if module.latestTurnCostUSD > 0 {
-                    NotchMicroBadge(String(format: "$%.3f", module.latestTurnCostUSD), tint: NotchTheme.purple)
+            NotchCardHeader("Agents", icon: "sparkles", tint: NotchTheme.purple) {
+                if module.sessions.count > 0 {
+                    NotchMicroBadge("\(module.sessions.count) live", tint: module.hasAttentionNeeded ? NotchTheme.amber : .white)
                 }
             }
 
-            Spacer(minLength: 2)
+            if let approval = module.pendingApproval {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 6) {
+                        Image(systemName: AgentActivityModule.providerIcon(approval.source))
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(NotchTheme.amber)
+                        Text(AgentActivityModule.providerLabel(approval.source))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                        Text("is waiting for you")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(NotchTheme.amber)
+                            .lineLimit(1)
+                    }
 
-            if let tool = module.activeTool {
-                HStack(spacing: 6) {
-                    Circle().fill(NotchTheme.green).frame(width: 6, height: 6)
-                    Text("Running: \(tool)")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(NotchTheme.green)
+                    Text(approval.detail)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                    HStack(spacing: 7) {
+                        Button("Deny") {
+                            Task { await module.respondToApproval(allow: false) }
+                        }
+                        .buttonStyle(NotchPillButtonStyle())
+                        Button("Allow") {
+                            Task { await module.respondToApproval(allow: true) }
+                        }
+                        .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.mint, isProminent: true))
+                        Spacer()
+                    }
                 }
-            } else if let latest = module.recentEntries.first {
-                Text("\(latest.source.capitalized): \(latest.summary)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.78))
-                    .lineLimit(2)
+            } else if !module.sessions.isEmpty {
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(module.sessions.prefix(2)) { session in
+                        HStack(spacing: 7) {
+                            Image(systemName: AgentActivityModule.providerIcon(session.source))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(session.source == "antigravity" ? NotchTheme.purple : NotchTheme.cyan)
+                                .frame(width: 20, height: 20)
+                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 5) {
+                                    Text(session.projectName)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    if session.status == .waitingForUser {
+                                        Text("waiting")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(NotchTheme.amber)
+                                    }
+                                }
+                                Text(session.steps.last?.detail ?? session.title)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(NotchTheme.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Circle()
+                                .fill(statusColor(session.status))
+                                .frame(width: 6.5, height: 6.5)
+                        }
+                    }
+                }
             } else {
-                Text("Waiting for Claude Code or Codex hooks.")
+                Text("Install Antigravity, Claude Code, or Codex hooks in Settings for live session controls.")
                     .font(.system(size: 11))
                     .foregroundStyle(NotchTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 }
 
+/// NotchClippy-inspired 2-pane Master-Detail Agents workspace (Sessions sidebar + Step timeline + Allow/Deny action bar).
 private struct AgentTabSectionView: View {
-    let module: AgentActivityModule
+    @Bindable var module: AgentActivityModule
+    @State private var antigravityHooksInstalled = false
+
+    private var hooksURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/config/hooks.json")
+    }
+
+    private var hookBinaryPath: String {
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/notchcore-hook").path
+        return FileManager.default.isExecutableFile(atPath: bundled) ? bundled : "notchcore-hook"
+    }
+
+    private var selectedSession: AgentSession? {
+        if let id = module.selectedSessionID, let match = module.sessions.first(where: { $0.id == id }) {
+            return match
+        }
+        return module.sessions.first
+    }
+
+    private func dotColor(_ status: AgentSessionStatus) -> Color {
+        switch status {
+        case .waitingApproval, .waitingForUser: return NotchTheme.amber
+        case .running: return NotchTheme.mint
+        case .finished: return Color.white.opacity(0.32)
+        }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Agent Activity Feed")
-                .font(.headline)
-                .foregroundStyle(.white)
+        VStack(alignment: .leading, spacing: 10) {
+            if !antigravityHooksInstalled {
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkle")
+                        .foregroundStyle(NotchTheme.purple)
+                    Text("Connect Antigravity hooks (~/.gemini/config/hooks.json) for live tool tracking & Allow/Deny in the notch.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(2)
+                    Spacer()
+                    Button("Connect Antigravity") {
+                        try? HookConfigInstaller.installAntigravityHooks(hooksURL: hooksURL, hookBinaryPath: hookBinaryPath)
+                        antigravityHooksInstalled = HookConfigInstaller.isAntigravityInstalled(hooksURL: hooksURL)
+                    }
+                    .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.mint, isProminent: true))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(NotchTheme.purple.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(NotchTheme.purple.opacity(0.35), lineWidth: 0.6)
+                }
+            }
 
-            if module.recentEntries.isEmpty {
-                Text("No hook events received yet. Install hooks in Settings.")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.6))
-            } else {
-                ForEach(module.recentEntries.prefix(10)) { entry in
-                    HStack {
-                        Text(entry.source.uppercased())
-                            .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.purple.opacity(0.3), in: Capsule())
-                        Text(entry.toolName ?? entry.event)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.white)
-                        Text(entry.summary)
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.65))
-                            .lineLimit(1)
-                        Spacer()
-                        if entry.turnCostUSD > 0 {
-                            Text(String(format: "$%.3f", entry.turnCostUSD))
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.white.opacity(0.7))
+            HStack(spacing: 12) {
+                // LEFT SIDEBAR: Sessions list (NotchClippy Image 4)
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 5) {
+                        if module.sessions.isEmpty {
+                            Text("No active agent sessions yet.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(NotchTheme.textSecondary)
+                                .padding(12)
+                        } else {
+                            ForEach(module.sessions) { session in
+                                let isSelected = selectedSession?.id == session.id
+                                Button {
+                                    module.selectedSessionID = session.id
+                                    module.markSessionRead(session.id)
+                                } label: {
+                                    HStack(spacing: 9) {
+                                        Image(systemName: AgentActivityModule.providerIcon(session.source))
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(session.source == "antigravity" ? NotchTheme.purple : (session.source == "claude" ? NotchTheme.amber : .white))
+                                            .frame(width: 24, height: 24)
+                                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(session.projectName)
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(.white)
+                                                .lineLimit(1)
+                                            Text(session.steps.last?.detail ?? session.status.label)
+                                                .font(.system(size: 10.5))
+                                                .foregroundStyle(NotchTheme.textSecondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 4)
+                                        Circle()
+                                            .fill(dotColor(session.status))
+                                            .frame(width: 7, height: 7)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        isSelected ? Color.white.opacity(0.11) : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
                 }
+                .frame(width: 215)
+
+                // RIGHT DETAIL PANE: Selected Session Timeline + Action Bar (NotchClippy Image 4)
+                VStack(alignment: .leading, spacing: 10) {
+                    if let session = selectedSession {
+                        HStack(alignment: .top, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(session.title)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(2)
+                                Text("\(AgentActivityModule.providerLabel(session.source)) · \(session.projectName)")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(NotchTheme.textSecondary)
+                            }
+                            Spacer()
+                            if let model = session.modelName {
+                                Text(model)
+                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.8))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            }
+                        }
+
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(session.steps.suffix(6)) { step in
+                                    HStack(spacing: 8) {
+                                        Image(systemName: step.state == .done ? "checkmark" : (step.state == .failed ? "xmark" : "chevron.right"))
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(step.state == .done ? NotchTheme.textSecondary : (step.state == .failed ? NotchTheme.red : .white))
+                                            .frame(width: 12)
+                                        Text("\(step.toolName) \(step.detail == step.toolName ? "" : step.detail)")
+                                            .font(.system(size: 11.5, design: step.state == .running ? .monospaced : .default))
+                                            .foregroundStyle(step.state == .running ? .white : NotchTheme.textSecondary)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text(step.timestamp, style: .relative)
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(NotchTheme.textTertiary)
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if let approval = session.pendingApproval ?? (module.pendingApproval?.source == session.source ? module.pendingApproval : nil) {
+                            HStack(spacing: 8) {
+                                Text(approval.detail)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.9))
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                                Button("Deny") {
+                                    Task { await module.respondToApproval(allow: false) }
+                                }
+                                .buttonStyle(NotchPillButtonStyle())
+
+                                Button("Allow") {
+                                    Task { await module.respondToApproval(allow: true) }
+                                }
+                                .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.mint, isProminent: true))
+                            }
+                        }
+                    } else {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            VStack(spacing: 6) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 22))
+                                    .foregroundStyle(NotchTheme.purple.opacity(0.7))
+                                Text("Waiting for Antigravity, Claude Code, or Codex")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(NotchTheme.textSecondary)
+                            }
+                            Spacer()
+                        }
+                        Spacer()
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.6)
+                }
             }
+            .frame(minHeight: 205)
+        }
+        .onAppear {
+            antigravityHooksInstalled = HookConfigInstaller.isAntigravityInstalled(hooksURL: hooksURL)
         }
     }
 }
 
 private struct AgentSettingsSectionView: View {
+    @Bindable var module: AgentActivityModule
+    @State private var antigravityInstalled = false
     @State private var claudeInstalled = false
     @State private var codexInstalled = false
     @State private var statusMessage: String?
+
+    private var antigravityHooksURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/config/hooks.json")
+    }
 
     private var claudeSettingsURL: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/settings.json")
@@ -467,7 +1208,48 @@ private struct AgentSettingsSectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            NotchCardHeader("Agent Hooks (Claude Code & Codex)", icon: "cpu", tint: NotchTheme.purple)
+            NotchCardHeader("Agent Hooks (Antigravity, Claude Code & Codex)", icon: "sparkles", tint: NotchTheme.purple)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Google Antigravity (~/.gemini/config/hooks.json)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(NotchTheme.textPrimary)
+                    Text("Live steps, turn notifications & Allow/Deny approvals in the notch")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(NotchTheme.textSecondary)
+                }
+                Spacer()
+                Button(antigravityInstalled ? "Uninstall" : "Install") {
+                    do {
+                        if antigravityInstalled {
+                            try HookConfigInstaller.uninstallAntigravityHooks(hooksURL: antigravityHooksURL)
+                        } else {
+                            try HookConfigInstaller.installAntigravityHooks(hooksURL: antigravityHooksURL, hookBinaryPath: hookBinaryPath)
+                        }
+                        refresh()
+                    } catch {
+                        statusMessage = error.localizedDescription
+                    }
+                }
+                .buttonStyle(NotchPillButtonStyle(tint: antigravityInstalled ? nil : NotchTheme.mint, isProminent: !antigravityInstalled))
+            }
+
+            HStack(spacing: 8) {
+                Text("Antigravity Approval Gate")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(NotchTheme.textSecondary)
+                Spacer()
+                ForEach(AntigravityApprovalPolicy.allCases) { policy in
+                    let active = module.antigravityApprovalPolicy == policy
+                    Button(policy.label) {
+                        module.antigravityApprovalPolicy = policy
+                    }
+                    .buttonStyle(NotchPillButtonStyle(tint: active ? NotchTheme.purple : nil, isProminent: active))
+                }
+            }
+
+            Divider().overlay(Color.white.opacity(0.08))
 
             HStack {
                 Text("Claude Code (~/.claude/settings.json)")
@@ -519,6 +1301,7 @@ private struct AgentSettingsSectionView: View {
     }
 
     private func refresh() {
+        antigravityInstalled = HookConfigInstaller.isAntigravityInstalled(hooksURL: antigravityHooksURL)
         claudeInstalled = HookConfigInstaller.isClaudeInstalled(settingsURL: claudeSettingsURL)
         codexInstalled = HookConfigInstaller.isCodexInstalled(configURL: codexConfigURL)
     }

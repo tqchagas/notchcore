@@ -1,6 +1,31 @@
 import Foundation
 import NotchCoreKit
 
+public struct AIQuotaBucket: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let group: String
+    public let label: String
+    public let usedRatio: Double
+    public let resetCountdownText: String?
+    public let isDisabled: Bool
+
+    public init(
+        id: String,
+        group: String,
+        label: String,
+        usedRatio: Double,
+        resetCountdownText: String? = nil,
+        isDisabled: Bool = false
+    ) {
+        self.id = id
+        self.group = group
+        self.label = label
+        self.usedRatio = min(1.0, max(0.0, usedRatio))
+        self.resetCountdownText = resetCountdownText
+        self.isDisabled = isDisabled
+    }
+}
+
 public struct AIProviderSnapshot: Identifiable, Equatable, Sendable {
     public let id: String
     public let displayName: String
@@ -12,6 +37,7 @@ public struct AIProviderSnapshot: Identifiable, Equatable, Sendable {
     public let secondaryWindowUsedRatio: Double?
     public let secondaryWindowLabel: String?
     public let secondaryResetCountdownText: String?
+    public let extraBuckets: [AIQuotaBucket]
     public let tokensToday: Int
     public let costTodayUSD: Double
     public let statusNote: String?
@@ -27,6 +53,7 @@ public struct AIProviderSnapshot: Identifiable, Equatable, Sendable {
         secondaryWindowUsedRatio: Double? = nil,
         secondaryWindowLabel: String? = nil,
         secondaryResetCountdownText: String? = nil,
+        extraBuckets: [AIQuotaBucket] = [],
         tokensToday: Int,
         costTodayUSD: Double,
         statusNote: String? = nil
@@ -41,6 +68,7 @@ public struct AIProviderSnapshot: Identifiable, Equatable, Sendable {
         self.secondaryWindowUsedRatio = secondaryWindowUsedRatio.map { min(1.0, max(0.0, $0)) }
         self.secondaryWindowLabel = secondaryWindowLabel
         self.secondaryResetCountdownText = secondaryResetCountdownText
+        self.extraBuckets = extraBuckets
         self.tokensToday = tokensToday
         self.costTodayUSD = costTodayUSD
         self.statusNote = statusNote

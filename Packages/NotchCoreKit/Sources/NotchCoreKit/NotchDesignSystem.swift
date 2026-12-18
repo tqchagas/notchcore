@@ -1,38 +1,116 @@
+import AppKit
 import SwiftUI
 
-/// Unified Apple-grade visual design language for NotchCore (inspired by Dynamic Island & Notchy).
+// MARK: - Environment Keys for Dual Look (Black / Liquid Glass) & Accent
+
+private struct NotchAppearanceKey: EnvironmentKey {
+    static let defaultValue: NotchAppearanceMode = .black
+}
+
+private struct NotchAccentKey: EnvironmentKey {
+    static let defaultValue: NotchAccentPreset = .mint
+}
+
+public extension EnvironmentValues {
+    var notchAppearance: NotchAppearanceMode {
+        get { self[NotchAppearanceKey.self] }
+        set { self[NotchAppearanceKey.self] = newValue }
+    }
+
+    var notchAccent: NotchAccentPreset {
+        get { self[NotchAccentKey.self] }
+        set { self[NotchAccentKey.self] = newValue }
+    }
+}
+
+/// Unified Apple-grade visual design language for NotchCore (Black OLED + Liquid Glass).
 public enum NotchTheme {
-    // MARK: - Obsidian Elevation Palette
+    // MARK: - Obsidian & Glass Elevation Palette
     public static let housingTop = Color.black
-    public static let housingBottom = Color(red: 0.035, green: 0.035, blue: 0.045)
-    public static let cardSurface = Color(red: 0.112, green: 0.112, blue: 0.124)      // #1C1C1F
-    public static let cardSurfaceHover = Color(red: 0.138, green: 0.138, blue: 0.152) // #232327
+    public static let housingBottom = Color(red: 0.025, green: 0.025, blue: 0.032)
+    public static let cardSurface = Color(red: 0.095, green: 0.095, blue: 0.106)       // #18181B
+    public static let cardSurfaceHover = Color(red: 0.125, green: 0.125, blue: 0.138)  // #202023
+    public static let glassCardSurface = Color.white.opacity(0.068)
+    public static let glassCardSurfaceHover = Color.white.opacity(0.11)
     public static let insetSurface = Color.white.opacity(0.075)
     public static let pillSurface = Color.white.opacity(0.10)
     public static let pillSurfaceHover = Color.white.opacity(0.17)
 
     // MARK: - Text Hierarchy
     public static let textPrimary = Color.white
-    public static let textSecondary = Color(red: 0.56, green: 0.56, blue: 0.58)       // #8E8E93
+    public static let textSecondary = Color(red: 0.56, green: 0.56, blue: 0.59)        // #8E8E96
     public static let textTertiary = Color.white.opacity(0.38)
 
-    // MARK: - Vibrant Apple Accents
-    public static let green = Color(red: 0.19, green: 0.82, blue: 0.35)               // #30D158
-    public static let amber = Color(red: 1.00, green: 0.62, blue: 0.04)               // #FF9F0A
-    public static let red = Color(red: 1.00, green: 0.27, blue: 0.23)                 // #FF453A
-    public static let purple = Color(red: 0.75, green: 0.35, blue: 0.95)              // #BF5AF2
-    public static let blue = Color(red: 0.04, green: 0.52, blue: 1.00)                // #0A84FF
-    public static let cyan = Color(red: 0.00, green: 0.74, blue: 1.00)                // #00BCFE
+    // MARK: - Vibrant Accents (NotchClippy + Apple Human Interface)
+    public static let mint = Color(red: 0.66, green: 0.94, blue: 0.78)                 // #A8F0C7
+    public static let green = Color(red: 0.19, green: 0.82, blue: 0.35)                // #30D158
+    public static let amber = Color(red: 1.00, green: 0.62, blue: 0.04)                // #FF9F0A
+    public static let red = Color(red: 1.00, green: 0.27, blue: 0.23)                  // #FF453A
+    public static let purple = Color(red: 0.75, green: 0.35, blue: 0.95)               // #BF5AF2
+    public static let pink = Color(red: 0.95, green: 0.48, blue: 0.78)                 // #F27AC7
+    public static let blue = Color(red: 0.04, green: 0.52, blue: 1.00)                 // #0A84FF
+    public static let cyan = Color(red: 0.00, green: 0.74, blue: 1.00)                 // #00BCFE
+    public static let rose = Color(red: 1.00, green: 0.45, blue: 0.62)                 // #FF739E
+
+    public static let agentsGradient = LinearGradient(
+        colors: [Color(red: 0.62, green: 0.35, blue: 0.98), Color(red: 0.94, green: 0.50, blue: 0.80)],
+        startPoint: .leading,
+        endPoint: .trailing
+    )
+
+    public static func accent(for preset: NotchAccentPreset) -> Color {
+        switch preset {
+        case .mint: return mint
+        case .purple: return purple
+        case .blue: return blue
+        case .amber: return amber
+        case .rose: return rose
+        case .white: return Color(red: 0.94, green: 0.94, blue: 0.96)
+        }
+    }
+
+    public static func accentForeground(for preset: NotchAccentPreset) -> Color {
+        switch preset {
+        case .mint, .amber, .white: return Color(red: 0.06, green: 0.09, blue: 0.08)
+        case .purple, .blue, .rose: return .white
+        }
+    }
 
     public static func accent(named name: String) -> Color {
         switch name.lowercased() {
+        case "mint": return mint
         case "green": return green
         case "orange", "amber": return amber
         case "red": return red
         case "purple": return purple
+        case "pink", "rose": return rose
         case "blue": return blue
         case "cyan": return cyan
         default: return blue
+        }
+    }
+
+    public static func cardFill(for mode: NotchAppearanceMode, hovered: Bool = false) -> Color {
+        switch mode {
+        case .black: return hovered ? cardSurfaceHover : cardSurface
+        case .liquidGlass: return hovered ? glassCardSurfaceHover : glassCardSurface
+        }
+    }
+
+    public static func cardBorder(for mode: NotchAppearanceMode) -> LinearGradient {
+        switch mode {
+        case .black:
+            return LinearGradient(
+                colors: [Color.white.opacity(0.13), Color.white.opacity(0.04)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        case .liquidGlass:
+            return LinearGradient(
+                colors: [Color.white.opacity(0.24), Color.white.opacity(0.09)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
         }
     }
 
@@ -44,7 +122,13 @@ public enum NotchTheme {
     )
 
     public static let housingBorderGradient = LinearGradient(
-        colors: [Color.white.opacity(0.02), Color.white.opacity(0.09), Color.white.opacity(0.16)],
+        colors: [Color.white.opacity(0.02), Color.white.opacity(0.10), Color.white.opacity(0.18)],
+        startPoint: .top,
+        endPoint: .bottom
+    )
+
+    public static let liquidGlassBorderGradient = LinearGradient(
+        colors: [Color.white.opacity(0.06), Color.white.opacity(0.24), Color.white.opacity(0.30)],
         startPoint: .top,
         endPoint: .bottom
     )
@@ -57,7 +141,48 @@ public enum NotchTheme {
     public static let cardRadius: CGFloat = 16
 }
 
-/// Bespoke card title bar matching Notchy's clean iconography and optional trailing metadata.
+/// Seamless Black or Liquid Glass housing backdrop that always merges into the hardware black notch at the top bezel.
+public struct NotchHousingBackdrop: View {
+    public let mode: NotchAppearanceMode
+    public let hasDropdownSurface: Bool
+    public let hardwareBezelHeight: CGFloat
+
+    public init(mode: NotchAppearanceMode, hasDropdownSurface: Bool, hardwareBezelHeight: CGFloat = 34) {
+        self.mode = mode
+        self.hasDropdownSurface = hasDropdownSurface
+        self.hardwareBezelHeight = hardwareBezelHeight
+    }
+
+    public var body: some View {
+        if !hasDropdownSurface {
+            Color.black
+        } else if mode == .black {
+            LinearGradient(
+                colors: [NotchTheme.housingTop, NotchTheme.housingTop, NotchTheme.housingBottom],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        } else {
+            // Liquid Glass look (inspired by NotchClippy):
+            // Live frosted vibrancy behind the window + pure black top bezel fade so it merges seamlessly with the hardware notch!
+            ZStack(alignment: .top) {
+                VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow)
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.black.opacity(0.98), location: 0.0),
+                        .init(color: Color.black.opacity(0.92), location: 0.11),
+                        .init(color: Color.black.opacity(0.46), location: 0.28),
+                        .init(color: Color.black.opacity(0.28), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+        }
+    }
+}
+
+/// Bespoke card title bar matching NotchClippy/Notchy clean iconography and optional trailing metadata.
 public struct NotchCardHeader<Trailing: View>: View {
     private let title: String
     private let icon: String
@@ -179,26 +304,37 @@ private struct NotchPillButtonLabel: View {
     let isProminent: Bool
     @State private var isHovering = false
 
+    private var prominentInk: Color {
+        guard isProminent, let tint else {
+            return isProminent ? .white : (tint ?? Color.white.opacity(0.92))
+        }
+        // Use crisp dark ink on bright pastel tints like Mint / Amber / White
+        if tint == NotchTheme.mint || tint == NotchTheme.amber || tint == .white {
+            return Color(red: 0.05, green: 0.08, blue: 0.07)
+        }
+        return .white
+    }
+
     var body: some View {
         let baseFill: Color = {
             if isProminent, let tint {
-                return tint.opacity(configuration.isPressed ? 0.72 : (isHovering ? 0.95 : 0.85))
+                return tint.opacity(configuration.isPressed ? 0.78 : (isHovering ? 1.0 : 0.92))
             }
             if let tint {
                 return tint.opacity(configuration.isPressed ? 0.28 : (isHovering ? 0.26 : 0.18))
             }
-            return Color.white.opacity(configuration.isPressed ? 0.20 : (isHovering ? 0.16 : 0.10))
+            return Color.white.opacity(configuration.isPressed ? 0.22 : (isHovering ? 0.17 : 0.11))
         }()
 
         configuration.label
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(isProminent ? .white : (tint ?? Color.white.opacity(0.92)))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4.5)
+            .foregroundStyle(prominentInk)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
             .background(baseFill, in: Capsule())
             .overlay {
                 Capsule()
-                    .strokeBorder(Color.white.opacity(isProminent ? 0.18 : 0.08), lineWidth: 0.5)
+                    .strokeBorder(Color.white.opacity(isProminent ? 0.20 : 0.09), lineWidth: 0.5)
             }
             .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
@@ -220,8 +356,8 @@ public struct NotchMicroBadge: View {
         Text(text)
             .font(.system(size: 9.5, weight: .semibold, design: .rounded))
             .foregroundStyle(tint == .white ? Color.white.opacity(0.82) : tint)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 2.5)
             .background(
                 (tint == .white ? Color.white.opacity(0.12) : tint.opacity(0.18)),
                 in: Capsule()

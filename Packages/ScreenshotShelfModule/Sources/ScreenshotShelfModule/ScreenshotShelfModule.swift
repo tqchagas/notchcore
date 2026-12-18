@@ -216,51 +216,78 @@ public final class ScreenshotShelfModule: NotchTabProvider, ToastProvider {
 }
 
 private struct ScreenshotShelfTabView: View {
+    @Environment(\.notchAccent) private var accentPreset
     let module: ScreenshotShelfModule
+    @State private var searchText = ""
+
+    private var filtered: [StagedScreenshot] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return module.screenshots }
+        return module.screenshots.filter { $0.url.lastPathComponent.lowercased().contains(q) }
+    }
 
     var body: some View {
+        let accent = NotchTheme.accent(for: accentPreset)
         VStack(spacing: 10) {
-            HStack {
-                Label("Screenshot Shelf", systemImage: "camera.viewfinder")
-                    .font(.headline)
-                    .foregroundStyle(.white)
+            // NotchClippy Image 3 top strip: Search pill on left, count + '+' Capture button on right
+            HStack(spacing: 10) {
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(NotchTheme.textSecondary)
+                    TextField("Search captures...", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .frame(width: 240)
+                .background(Color.white.opacity(0.08), in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
+                }
+
                 Spacer()
+
+                Text("\(filtered.count)")
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(NotchTheme.textSecondary)
+
                 Button {
                     module.captureInteractiveScreenshot()
                 } label: {
-                    Label("Capture Area", systemImage: "plus.viewfinder")
-                        .font(.caption.weight(.semibold))
+                    Label("Capture", systemImage: "plus")
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .buttonStyle(NotchPillButtonStyle(tint: accent, isProminent: true))
             }
             .padding(.horizontal, 14)
-            .padding(.top, 8)
 
-            if module.screenshots.isEmpty {
+            if filtered.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "photo.on.rectangle.angled")
                         .font(.system(size: 28))
-                        .foregroundStyle(.white.opacity(0.45))
-                    Text("No recent screenshots staged")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.8))
-                    Text("Take a screenshot (⌘⇧4) or click Capture Area — drag straight out into any app.")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(NotchTheme.textTertiary)
+                    Text("No recent captures staged")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                    Text("Take a screenshot (⌘⇧4) or click + Capture — drag cards straight into any app.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(NotchTheme.textSecondary)
                         .multilineTextAlignment(.center)
                 }
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 10)], spacing: 10) {
-                        ForEach(module.screenshots) { item in
+                // HORIZONTAL CAPTURE CARDS (NotchClippy Image 3)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 11) {
+                        ForEach(filtered) { item in
                             ScreenshotCardView(item: item, module: module)
                         }
                     }
                     .padding(.horizontal, 14)
-                    .padding(.bottom, 14)
+                    .padding(.bottom, 12)
                 }
             }
         }
@@ -268,13 +295,40 @@ private struct ScreenshotShelfTabView: View {
 }
 
 private struct ScreenshotCardView: View {
+    @Environment(\.notchAppearance) private var appearance
     let item: StagedScreenshot
     let module: ScreenshotShelfModule
+    @State private var isHovering = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let img = NSImage(contentsOf: item.url)
+        let dimsText: String = {
+            if let img {
+                return "\(Int(img.size.width)) × \(Int(img.size.height))"
+            }
+            return "PNG"
+        }()
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "photo")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(NotchTheme.textSecondary)
+                Text("Captures")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(NotchTheme.textSecondary)
+                Spacer()
+                Button { module.removeFromShelf(item) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(NotchTheme.textTertiary)
+                }
+                .buttonStyle(.plain)
+                .help("Hide from shelf")
+            }
+
             Group {
-                if let img = NSImage(contentsOf: item.url) {
+                if let img {
                     Image(nsImage: img)
                         .resizable()
                         .scaledToFill()
@@ -282,19 +336,25 @@ private struct ScreenshotCardView: View {
                     Color.white.opacity(0.08)
                 }
             }
-            .frame(height: 86)
+            .frame(height: 104)
             .frame(maxWidth: .infinity)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .onDrag {
                 NSItemProvider(contentsOf: item.url) ?? NSItemProvider()
             }
 
-            Text(item.url.lastPathComponent)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.white.opacity(0.82))
-                .lineLimit(1)
+            Text(dimsText)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.84))
 
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Text(item.url.deletingPathExtension().lastPathComponent)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(NotchTheme.textSecondary)
+                    .lineLimit(1)
+
+                Spacer()
+
                 Button { module.copyToClipboard(item) } label: {
                     Image(systemName: "doc.on.doc")
                 }
@@ -309,23 +369,26 @@ private struct ScreenshotCardView: View {
                     Image(systemName: "folder")
                 }
                 .help("Reveal in Finder")
-
-                Spacer()
-
-                Button { module.removeFromShelf(item) } label: {
-                    Image(systemName: "xmark")
-                }
-                .help("Hide from shelf")
             }
             .buttonStyle(.plain)
             .font(.system(size: 11))
             .foregroundStyle(.white.opacity(0.75))
         }
-        .padding(8)
-        .background(Color(red: 0.145, green: 0.145, blue: 0.155), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(12)
+        .frame(width: 196, height: 210, alignment: .topLeading)
+        .background(
+            NotchTheme.cardFill(for: appearance, hovered: isHovering),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
         .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    isHovering ? Color.white.opacity(0.24) : Color.white.opacity(0.09),
+                    lineWidth: 0.75
+                )
         }
+        .scaleEffect(isHovering ? 1.015 : 1.0)
+        .animation(.easeOut(duration: 0.14), value: isHovering)
+        .onHover { isHovering = $0 }
     }
 }

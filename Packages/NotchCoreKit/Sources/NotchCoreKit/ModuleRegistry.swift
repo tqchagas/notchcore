@@ -143,6 +143,19 @@ public final class ModuleRegistry {
             .map { $0.currentHeaderAction() }
     }
 
+    public var headerQuotaBadges: [HeaderQuotaBadge] {
+        modules
+            .compactMap { $0 as? any HeaderQuotaBadgeProvider }
+            .filter { settings.isModuleEnabled($0.id, defaultValue: $0.isEnabledByDefault) }
+            .flatMap { $0.currentHeaderQuotaBadges() }
+    }
+
+    public func tabNeedsAttention(_ tabID: String) -> Bool {
+        modules
+            .compactMap { $0 as? any TabAttentionProvider }
+            .contains { $0.attentionTabID == tabID && $0.hasAttentionNeeded }
+    }
+
     public func peekView(for activity: LiveActivityItem) -> AnyView? {
         guard let provider = modules.first(where: { $0.id == activity.moduleID }) as? any PeekContentProvider else {
             return nil

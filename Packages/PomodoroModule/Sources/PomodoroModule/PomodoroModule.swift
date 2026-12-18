@@ -221,20 +221,22 @@ public final class PomodoroModule: LiveActivityProvider, PeekContentProvider, To
 }
 
 private struct PomodoroHomeCardView: View {
+    @Environment(\.notchAccent) private var accentPreset
     let module: PomodoroModule
 
     var body: some View {
+        let accent = NotchTheme.accent(for: accentPreset)
         VStack(alignment: .leading, spacing: 10) {
-            NotchCardHeader("Timer", icon: "timer", tint: NotchTheme.amber) {
+            NotchCardHeader("Focus", icon: "timer", tint: accent) {
                 if module.completedSessionsToday > 0 {
-                    NotchMicroBadge("\(module.completedSessionsToday) done", tint: NotchTheme.amber)
+                    NotchMicroBadge("\(module.completedSessionsToday) done", tint: accent)
                 }
             }
 
             Text(PomodoroModule.formatClock(module.displayedSeconds))
-                .font(.system(size: 27, weight: .bold, design: .rounded))
+                .font(.system(size: 28, weight: .bold, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(module.isRunning ? NotchTheme.amber : .white.opacity(0.90))
+                .foregroundStyle(accent)
                 .contentTransition(.numericText())
 
             Spacer(minLength: 2)
@@ -252,7 +254,7 @@ private struct PomodoroHomeCardView: View {
                 } label: {
                     Image(systemName: module.isRunning ? "pause.fill" : "play.fill")
                 }
-                .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.amber, isProminent: module.isRunning))
+                .buttonStyle(NotchPillButtonStyle(tint: accent, isProminent: module.isRunning))
 
                 Button {
                     module.reset()
