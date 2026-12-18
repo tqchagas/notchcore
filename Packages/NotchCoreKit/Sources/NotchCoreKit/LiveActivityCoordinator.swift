@@ -9,9 +9,31 @@ public final class LiveActivityCoordinator {
 
     public private(set) var visibleActivities: [LiveActivityItem] = []
     public private(set) var activeOverlay: OverlayRequest?
+    public private(set) var activeToast: NotchToast?
+    private var toastDismissTask: Task<Void, Never>?
 
     public init(maxVisibleSlots: Int = 3) {
         self.maxVisibleSlots = max(1, maxVisibleSlots)
+    }
+
+    public func presentToast(_ toast: NotchToast) {
+        toastDismissTask?.cancel()
+        activeToast = toast
+        let duration = max(0.8, toast.duration)
+        let toastID = toast.id
+        toastDismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(duration))
+            guard !Task.isCancelled, let self else { return }
+            if self.activeToast?.id == toastID {
+                self.activeToast = nil
+            }
+        }
+    }
+
+    public func dismissToast() {
+        toastDismissTask?.cancel()
+        toastDismissTask = nil
+        activeToast = nil
     }
 
     public func updateActivities(_ items: [LiveActivityItem], for moduleID: String, now: Date = Date()) {

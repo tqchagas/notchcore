@@ -114,14 +114,19 @@ public final class NotchWindowController: NSObject {
         viewModel.displayMetrics = metrics
 
         let hasOverlay = viewModel.registry.liveActivities.activeOverlay != nil
+        let hasToast = viewModel.registry.liveActivities.activeToast != nil
         let targetSize: CGSize
         if hasOverlay && viewModel.presentation != .expanded {
             let collapsed = NotchGeometry.collapsedSize(
                 metrics: metrics,
                 activityCount: viewModel.registry.liveActivities.visibleActivities.count
             )
-            let w = max(collapsed.width, 400) + Self.shadowHorizontalPadding * 2
+            let w = max(collapsed.width, 410) + Self.shadowHorizontalPadding * 2
             let h = metrics.hardwareNotchHeight + 136 + Self.shadowBottomPadding
+            targetSize = CGSize(width: w, height: h)
+        } else if hasToast && viewModel.presentation != .expanded {
+            let w = max(metrics.hardwareNotchWidth + 190, 390) + Self.shadowHorizontalPadding * 2
+            let h = metrics.hardwareNotchHeight + 70 + Self.shadowBottomPadding
             targetSize = CGSize(width: w, height: h)
         } else {
             switch viewModel.presentation {
@@ -131,11 +136,11 @@ public final class NotchWindowController: NSObject {
                     activityCount: viewModel.registry.liveActivities.visibleActivities.count
                 )
             case .peek:
-                let w = max(metrics.hardwareNotchWidth + 180, 380) + Self.shadowHorizontalPadding * 2
+                let w = max(metrics.hardwareNotchWidth + 190, 390) + Self.shadowHorizontalPadding * 2
                 let h = metrics.hardwareNotchHeight + 76 + Self.shadowBottomPadding
                 targetSize = CGSize(width: w, height: h)
             case .expanded:
-                let w = CGFloat(settings.expandedWidth) + Self.shadowHorizontalPadding * 2
+                let w = max(CGFloat(settings.expandedWidth), 680) + Self.shadowHorizontalPadding * 2
                 let h = CGFloat(settings.expandedHeight) + Self.shadowBottomPadding
                 targetSize = CGSize(width: w, height: h)
             }
@@ -197,6 +202,7 @@ public final class NotchWindowController: NSObject {
                 guard let self,
                       let panel = self.panel,
                       self.viewModel.presentation == .expanded,
+                      !self.viewModel.isPinnedOpen,
                       self.viewModel.registry.settings.autoCollapseOnOutsideClick else { return }
                 let mouseLocation = NSEvent.mouseLocation
                 if !panel.frame.contains(mouseLocation) {

@@ -1,3 +1,4 @@
+import AppKit
 import NotchCoreKit
 import SwiftUI
 
@@ -31,11 +32,28 @@ public struct NotchRootView: View {
     }
 
     private var hasDropdownSurface: Bool {
-        viewModel.presentation != .collapsed || viewModel.registry.liveActivities.activeOverlay != nil
+        viewModel.presentation != .collapsed
+            || viewModel.registry.liveActivities.activeOverlay != nil
+            || viewModel.registry.liveActivities.activeToast != nil
     }
 
     private var metrics: NotchDisplayMetrics {
         viewModel.displayMetrics
+    }
+
+    private var surfaceFill: LinearGradient {
+        if hasDropdownSurface {
+            return LinearGradient(
+                colors: [
+                    Color.black,
+                    Color.black,
+                    Color(red: 0.055, green: 0.055, blue: 0.065)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        return LinearGradient(colors: [.black, .black], startPoint: .top, endPoint: .bottom)
     }
 
     public var body: some View {
@@ -45,24 +63,30 @@ public struct NotchRootView: View {
 
         Group {
             if isHardware {
+                let shape = NotchShape(topCornerRadius: topEarRadius, bottomCornerRadius: bottomRadius)
                 notchBodyContent
-                    .background(Color.black, in: NotchShape(topCornerRadius: topEarRadius, bottomCornerRadius: bottomRadius))
-                    .clipShape(NotchShape(topCornerRadius: topEarRadius, bottomCornerRadius: bottomRadius))
+                    .background(surfaceFill, in: shape)
+                    .clipShape(shape)
+                    .overlay {
+                        if hasDropdownSurface {
+                            shape.stroke(Color.white.opacity(0.13), lineWidth: 0.75)
+                        }
+                    }
                     .shadow(
-                        color: hasDropdownSurface ? .black.opacity(0.65) : .clear,
-                        radius: hasDropdownSurface ? 18 : 0,
+                        color: hasDropdownSurface ? .black.opacity(0.68) : .clear,
+                        radius: hasDropdownSurface ? 20 : 0,
                         y: hasDropdownSurface ? 10 : 0
                     )
             } else {
                 let pillShape = RoundedRectangle(cornerRadius: bottomRadius, style: .continuous)
                 notchBodyContent
-                    .background(Color.black, in: pillShape)
+                    .background(surfaceFill, in: pillShape)
                     .clipShape(pillShape)
                     .overlay {
-                        pillShape.strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
+                        pillShape.strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75)
                     }
                     .shadow(
-                        color: .black.opacity(hasDropdownSurface ? 0.60 : 0.35),
+                        color: .black.opacity(hasDropdownSurface ? 0.62 : 0.35),
                         radius: hasDropdownSurface ? 18 : 8,
                         y: hasDropdownSurface ? 10 : 4
                     )
@@ -79,6 +103,9 @@ public struct NotchRootView: View {
             onRequestRelayout()
         }
         .onChange(of: viewModel.registry.liveActivities.activeOverlay?.id) { _, _ in
+            onRequestRelayout()
+        }
+        .onChange(of: viewModel.registry.liveActivities.activeToast?.id) { _, _ in
             onRequestRelayout()
         }
     }
@@ -113,6 +140,7 @@ public struct NotchRootView: View {
             .padding(.horizontal, earPad)
             .contentShape(Rectangle())
             .onTapGesture {
+                viewModel.registry.liveActivities.dismissToast()
                 onRequestExpand(nil)
             }
 
@@ -121,6 +149,15 @@ public struct NotchRootView: View {
                     .padding(.horizontal, earPad + 14)
                     .padding(.top, 6)
                     .padding(.bottom, 14)
+            } else if let toast = viewModel.registry.liveActivities.activeToast {
+                NotchToastBannerView(toast: toast) {
+                    let target = toast.targetTabID
+                    viewModel.registry.liveActivities.dismissToast()
+                    onRequestExpand(target)
+                }
+                .padding(.horizontal, earPad + 14)
+                .padding(.top, 6)
+                .padding(.bottom, 12)
             } else if viewModel.presentation == .peek,
                       let first = activities.first,
                       let peekView = viewModel.registry.peekView(for: first) {
@@ -135,20 +172,31 @@ public struct NotchRootView: View {
     /// Splits Live Activities cleanly to the LEFT and RIGHT wings flanking the physical webcam cutout.
     @ViewBuilder
     private func hardwareNotchCollapsedRow(activities: [LiveActivityItem]) -> some View {
-        if let primary = activities.first {
+        if let primary = activities.first, !hasDropdownSurface {
             HStack(spacing: 0) {
-                // LEFT WING: primary icon + optional secondary icons
+                // LEFT WING: circular artwork or tinted badge
                 HStack(spacing: 6) {
-                    Image(systemName: primary.iconSystemName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(color(for: primary.accentColorName))
-                    ForEach(activities.dropFirst()) { extra in
-                        Image(systemName: extra.iconSystemName)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(color(for: extra.accentColorName))
+                    if let artData = primary.artworkData, let nsImage = NSImage(data: artData) {
+                        Image(nsImage: nsImage)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 20, height: 20)
+                            .clipShape(Circle())
+                    } else {
+                        Image(systemName: primary.iconSystemName)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(color(for: primary.accentColorName))
+                            .frame(width: 20, height: 20)
+                            .background(color(for: primary.accentColorName).opacity(0.22), in: Circle())
                     }
+
+                    Text(primary.title)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
-                .padding(.leading, 12)
+                .padding(.leading, 10)
                 .padding(.trailing, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -156,26 +204,40 @@ public struct NotchRootView: View {
                 Color.clear
                     .frame(width: metrics.hardwareNotchWidth)
 
-                // RIGHT WING: compact title / status badge
-                HStack(spacing: 5) {
-                    Text(primary.title)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if let subtitle = primary.subtitle {
+                // RIGHT WING: animated equalizer / status + secondary activity capsules
+                HStack(spacing: 7) {
+                    if primary.priority == .media && primary.isAnimated {
+                        AudioEqualizerBars(color: .green)
+                    } else if let subtitle = primary.subtitle {
                         Text(subtitle)
                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
                             .foregroundStyle(color(for: primary.accentColorName))
                             .lineLimit(1)
                     }
+
+                    ForEach(activities.dropFirst()) { extra in
+                        HStack(spacing: 4) {
+                            Image(systemName: extra.iconSystemName)
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(color(for: extra.accentColorName))
+                            if let sub = extra.subtitle ?? Optional(extra.title) {
+                                Text(sub)
+                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.9))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.white.opacity(0.10), in: Capsule())
+                    }
                 }
                 .padding(.leading, 8)
-                .padding(.trailing, 12)
+                .padding(.trailing, 10)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
         } else {
-            // Idle hardware notch: completely seamless pitch-black silhouette
+            // Idle hardware notch or while toast/peek dropdown is visible: pure black top bar
             Color.clear
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -185,17 +247,23 @@ public struct NotchRootView: View {
     private func virtualPillCollapsedRow(activities: [LiveActivityItem]) -> some View {
         HStack(spacing: 8) {
             if let primary = activities.first {
-                Image(systemName: primary.iconSystemName)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(color(for: primary.accentColorName))
+                if let artData = primary.artworkData, let nsImage = NSImage(data: artData) {
+                    Image(nsImage: nsImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 18, height: 18)
+                        .clipShape(Circle())
+                } else {
+                    Image(systemName: primary.iconSystemName)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(color(for: primary.accentColorName))
+                }
                 Text(primary.title)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                if let subtitle = primary.subtitle {
-                    Text(subtitle)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.65))
+                if primary.priority == .media && primary.isAnimated {
+                    AudioEqualizerBars(color: .green)
                 }
             } else {
                 Circle()
@@ -211,22 +279,13 @@ public struct NotchRootView: View {
 
     private var expandedContent: some View {
         let earPad: CGFloat = metrics.hasHardwareNotch ? NotchGeometry.earWidth : 0
-        let topSafeHeight: CGFloat = metrics.hasHardwareNotch ? max(metrics.hardwareNotchHeight, 32) : 8
 
         return VStack(spacing: 0) {
-            // Keep top strip completely clear of the physical webcam on notched Macs
-            Color.clear
-                .frame(height: topSafeHeight)
-
-            topTabBar
+            // Notchy-style camera-flanking top header bar
+            splitExpandedHeader
                 .padding(.horizontal, earPad + 14)
-                .padding(.top, 4)
+                .padding(.top, metrics.hasHardwareNotch ? 6 : 10)
                 .padding(.bottom, 10)
-
-            Rectangle()
-                .fill(Color.white.opacity(0.10))
-                .frame(height: 0.5)
-                .padding(.horizontal, earPad + 12)
 
             Group {
                 switch viewModel.selectedTabID {
@@ -249,48 +308,99 @@ public struct NotchRootView: View {
         }
     }
 
-    private var topTabBar: some View {
-        HStack(spacing: 6) {
-            tabButton(id: "home", title: "Home", icon: "square.grid.2x2")
-            tabButton(id: "ai", title: "AI", icon: "sparkles")
+    private var splitExpandedHeader: some View {
+        HStack(spacing: 0) {
+            // LEFT OF CAMERA: sleek pill bar with active tab expanded & inactive icons
+            HStack(spacing: 4) {
+                headerTabItem(id: "home", title: "Home", icon: "house.fill")
+                headerTabItem(id: "ai", title: "AI", icon: "sparkles")
 
-            ForEach(viewModel.registry.tabs, id: \.tabID) { tab in
-                tabButton(id: tab.tabID, title: tab.tabTitle, icon: tab.tabIcon)
+                ForEach(viewModel.registry.tabs, id: \.tabID) { tab in
+                    headerTabItem(id: tab.tabID, title: tab.tabTitle, icon: tab.tabIcon)
+                }
+            }
+            .padding(3)
+            .background(Color.white.opacity(0.08), in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // CENTER: physical webcam cutout gap on notched Macs
+            if metrics.hasHardwareNotch {
+                Color.clear
+                    .frame(width: max(metrics.hardwareNotchWidth - 16, 150), height: 28)
+            } else {
+                Spacer(minLength: 12)
             }
 
-            Spacer()
+            // RIGHT OF CAMERA: circular utility action buttons (Pin, Settings, Collapse)
+            HStack(spacing: 8) {
+                headerCircleButton(
+                    icon: viewModel.isPinnedOpen ? "pin.fill" : "pin",
+                    active: viewModel.isPinnedOpen,
+                    helpText: "Pin notch open"
+                ) {
+                    viewModel.isPinnedOpen.toggle()
+                }
 
-            tabButton(id: "settings", title: "Settings", icon: "gearshape")
+                headerCircleButton(
+                    icon: "gearshape.fill",
+                    active: viewModel.selectedTabID == "settings",
+                    helpText: "Settings"
+                ) {
+                    viewModel.selectedTabID = (viewModel.selectedTabID == "settings") ? "home" : "settings"
+                    onRequestRelayout()
+                }
 
-            Button(action: onRequestCollapse) {
-                Image(systemName: "chevron.up")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .frame(width: 24, height: 24)
-                    .background(Color.white.opacity(0.10), in: Circle())
+                headerCircleButton(
+                    icon: "chevron.up",
+                    active: false,
+                    helpText: "Collapse notch"
+                ) {
+                    viewModel.isPinnedOpen = false
+                    onRequestCollapse()
+                }
             }
-            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
-    private func tabButton(id: String, title: String, icon: String) -> some View {
+    private func headerTabItem(id: String, title: String, icon: String) -> some View {
         let isSelected = viewModel.selectedTabID == id
         return Button {
-            viewModel.selectedTabID = id
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                viewModel.selectedTabID = id
+            }
             onRequestRelayout()
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: icon)
                     .font(.system(size: 11, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 12, weight: .medium))
+                if isSelected {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                }
             }
-            .foregroundStyle(isSelected ? .white : .white.opacity(0.6))
-            .padding(.horizontal, 10)
+            .foregroundStyle(isSelected ? .white : .white.opacity(0.68))
+            .padding(.horizontal, isSelected ? 12 : 8)
             .padding(.vertical, 5)
-            .background(isSelected ? Color.white.opacity(0.16) : Color.clear, in: Capsule())
+            .background(isSelected ? Color.white.opacity(0.20) : Color.clear, in: Capsule())
         }
         .buttonStyle(.plain)
+        .help(title)
+    }
+
+    private func headerCircleButton(icon: String, active: Bool, helpText: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(active ? .white : .white.opacity(0.75))
+                .frame(width: 28, height: 28)
+                .background(active ? Color.white.opacity(0.24) : Color.white.opacity(0.10), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
     }
 
     private var homeGridView: some View {
@@ -319,16 +429,17 @@ public struct NotchRootView: View {
                 ) {
                     ForEach(cards, id: \.id) { provider in
                         provider.makeHomeCardView()
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .padding(14)
+                            .frame(maxWidth: .infinity, minHeight: 118, alignment: .topLeading)
+                            .background(Color(red: 0.145, green: 0.145, blue: 0.155), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                             .overlay {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
                                     .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
                             }
                     }
                 }
-                .padding(14)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 14)
             }
         }
     }
@@ -345,16 +456,17 @@ public struct NotchRootView: View {
                 VStack(spacing: 12) {
                     ForEach(sections, id: \.id) { section in
                         section.makeSectionView()
-                            .padding(12)
+                            .padding(14)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .background(Color(red: 0.145, green: 0.145, blue: 0.155), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                             .overlay {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
                                     .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
                             }
                     }
                 }
-                .padding(14)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 14)
             }
         }
     }
@@ -363,6 +475,7 @@ public struct NotchRootView: View {
         hoverWorkItem?.cancel()
         guard viewModel.presentation != .expanded else { return }
         guard viewModel.registry.settings.hoverToOpenEnabled else { return }
+        guard viewModel.registry.liveActivities.activeToast == nil else { return }
 
         if hovering {
             let work = DispatchWorkItem {
@@ -389,4 +502,79 @@ public struct NotchRootView: View {
         default: return .accentColor
         }
     }
+}
+
+private struct NotchToastBannerView: View {
+    let toast: NotchToast
+    let onTap: () -> Void
+
+    private var accentColor: Color {
+        switch toast.accentColorName {
+        case "green": return .green
+        case "orange": return .orange
+        case "red": return .red
+        case "purple": return .purple
+        case "blue": return .blue
+        default: return .accentColor
+        }
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 12) {
+                Image(systemName: toast.iconSystemName)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(accentColor)
+                    .frame(width: 34, height: 34)
+                    .background(accentColor.opacity(0.22), in: Circle())
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(toast.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if let subtitle = toast.subtitle {
+                        Text(subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.62))
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.45))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct AudioEqualizerBars: View {
+    let color: Color
+    @State private var animate = false
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(0..<4, id: \.self) { idx in
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(color)
+                    .frame(width: 2.2, height: animate ? heights[idx].high : heights[idx].low)
+                    .animation(
+                        .easeInOut(duration: durations[idx]).repeatForever(autoreverses: true),
+                        value: animate
+                    )
+            }
+        }
+        .frame(height: 14)
+        .onAppear { animate = true }
+    }
+
+    private let heights: [(low: CGFloat, high: CGFloat)] = [
+        (4, 12), (7, 14), (3, 11), (6, 13)
+    ]
+    private let durations: [Double] = [0.42, 0.56, 0.38, 0.49]
 }

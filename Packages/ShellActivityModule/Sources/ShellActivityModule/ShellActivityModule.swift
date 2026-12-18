@@ -20,7 +20,7 @@ public struct ShellCommandRecord: Identifiable, Equatable, Sendable {
 
 @MainActor
 @Observable
-public final class ShellActivityModule: LiveActivityProvider, HomeCardProvider, SettingsSectionProvider {
+public final class ShellActivityModule: LiveActivityProvider, ToastProvider, HomeCardProvider, SettingsSectionProvider {
     public let id = "shell-activity"
     public let displayName = "Shell Activity"
     public let iconSystemName = "terminal.fill"
@@ -47,12 +47,17 @@ public final class ShellActivityModule: LiveActivityProvider, HomeCardProvider, 
 
     @ObservationIgnored private var activitiesContinuation: AsyncStream<[LiveActivityItem]>.Continuation?
     @ObservationIgnored public let activitiesStream: AsyncStream<[LiveActivityItem]>
+    @ObservationIgnored private var toastContinuation: AsyncStream<NotchToast>.Continuation?
+    @ObservationIgnored public let toastStream: AsyncStream<NotchToast>
 
     public init(ipcBroker: LocalIPCBroker) {
         self.ipcBroker = ipcBroker
         let act = AsyncStream.makeStream(of: [LiveActivityItem].self)
         self.activitiesStream = act.stream
         self.activitiesContinuation = act.continuation
+        let t = AsyncStream.makeStream(of: NotchToast.self)
+        self.toastStream = t.stream
+        self.toastContinuation = t.continuation
     }
 
     public func start() async {
@@ -120,6 +125,14 @@ public final class ShellActivityModule: LiveActivityProvider, HomeCardProvider, 
                     recentFinished.removeLast(recentFinished.count - 10)
                 }
                 let formattedDuration = String(format: "%.1fs", duration)
+                toastContinuation?.yield(NotchToast(
+                    title: exitCode == 0 ? "Command finished" : "Command failed (exit \(exitCode))",
+                    subtitle: "\(cmd) · \(formattedDuration)",
+                    iconSystemName: exitCode == 0 ? "checkmark.circle.fill" : "xmark.circle.fill",
+                    accentColorName: exitCode == 0 ? "green" : "red",
+                    targetTabID: "home",
+                    duration: 3.2
+                ))
                 completionItem = LiveActivityItem(
                     id: "shell-done-\(pid)",
                     moduleID: id,

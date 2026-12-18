@@ -63,6 +63,7 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
 
     public private(set) var currentTrack: NowPlayingTrack?
     public private(set) var artworkImage: NSImage?
+    private var artworkData: Data?
 
     @ObservationIgnored private var spotifyObserver: NSObjectProtocol?
     @ObservationIgnored private var musicObserver: NSObjectProtocol?
@@ -294,12 +295,15 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
     private func loadArtwork(url: URL?) {
         guard let url else {
             artworkImage = nil
+            artworkData = nil
             return
         }
         Task {
             if let (data, _) = try? await URLSession.shared.data(from: url),
                let img = NSImage(data: data) {
                 self.artworkImage = img
+                self.artworkData = data
+                self.publishLiveActivity()
             }
         }
     }
@@ -334,7 +338,8 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
                 iconSystemName: "music.note",
                 accentColorName: "green",
                 priority: .media,
-                isAnimated: track.isPlaying
+                isAnimated: track.isPlaying,
+                artworkData: artworkData
             )
         ])
     }

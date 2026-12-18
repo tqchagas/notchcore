@@ -15,6 +15,7 @@ public final class NotchShellViewModel {
     public let registry: ModuleRegistry
     public var presentation: NotchPresentationState = .collapsed
     public var selectedTabID: String = "home"
+    public var isPinnedOpen: Bool = false
     public var hoverTargetActivityID: String?
     public var previousFrontmostApp: NSRunningApplication?
     public var displayMetrics: NotchDisplayMetrics = NotchDisplayMetrics(

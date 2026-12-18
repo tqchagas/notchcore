@@ -48,6 +48,34 @@ public enum LiveActivityPriority: Int, Comparable, Codable, Sendable {
     }
 }
 
+public struct NotchToast: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let subtitle: String?
+    public let iconSystemName: String
+    public let accentColorName: String
+    public let targetTabID: String?
+    public let duration: TimeInterval
+
+    public init(
+        id: String = UUID().uuidString,
+        title: String,
+        subtitle: String? = nil,
+        iconSystemName: String,
+        accentColorName: String = "accent",
+        targetTabID: String? = nil,
+        duration: TimeInterval = 2.8
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.iconSystemName = iconSystemName
+        self.accentColorName = accentColorName
+        self.targetTabID = targetTabID
+        self.duration = duration
+    }
+}
+
 public struct LiveActivityItem: Identifiable, Equatable, Sendable {
     public let id: String
     public let moduleID: String
@@ -57,6 +85,7 @@ public struct LiveActivityItem: Identifiable, Equatable, Sendable {
     public let accentColorName: String
     public let priority: LiveActivityPriority
     public let isAnimated: Bool
+    public let artworkData: Data?
     public let expiresAt: Date?
     public let createdAt: Date
 
@@ -69,6 +98,7 @@ public struct LiveActivityItem: Identifiable, Equatable, Sendable {
         accentColorName: String = "accent",
         priority: LiveActivityPriority,
         isAnimated: Bool = false,
+        artworkData: Data? = nil,
         expiresAt: Date? = nil,
         createdAt: Date = Date()
     ) {
@@ -80,6 +110,7 @@ public struct LiveActivityItem: Identifiable, Equatable, Sendable {
         self.accentColorName = accentColorName
         self.priority = priority
         self.isAnimated = isAnimated
+        self.artworkData = artworkData
         self.expiresAt = expiresAt
         self.createdAt = createdAt
     }
@@ -88,6 +119,11 @@ public struct LiveActivityItem: Identifiable, Equatable, Sendable {
 @MainActor
 public protocol LiveActivityProvider: NotchModule {
     var activitiesStream: AsyncStream<[LiveActivityItem]> { get }
+}
+
+@MainActor
+public protocol ToastProvider: NotchModule {
+    var toastStream: AsyncStream<NotchToast> { get }
 }
 
 @MainActor

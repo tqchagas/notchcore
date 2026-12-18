@@ -5,7 +5,7 @@ import SwiftUI
 
 @MainActor
 @Observable
-public final class AIUsageModule: LiveActivityProvider, HomeCardProvider, NotchTabSectionProvider, SettingsSectionProvider {
+public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardProvider, NotchTabSectionProvider, SettingsSectionProvider {
     public let id = "ai-usage"
     public let displayName = "AI Usage Tracker"
     public let iconSystemName = "chart.bar.xaxis"
@@ -30,6 +30,9 @@ public final class AIUsageModule: LiveActivityProvider, HomeCardProvider, NotchT
 
     @ObservationIgnored private var activitiesContinuation: AsyncStream<[LiveActivityItem]>.Continuation?
     @ObservationIgnored public let activitiesStream: AsyncStream<[LiveActivityItem]>
+    @ObservationIgnored private var toastContinuation: AsyncStream<NotchToast>.Continuation?
+    @ObservationIgnored public let toastStream: AsyncStream<NotchToast>
+    @ObservationIgnored private var alertedProviders: Set<String> = []
 
     public init(settings: SettingsStore, keychain: KeychainStore) {
         self.settings = settings
@@ -37,6 +40,9 @@ public final class AIUsageModule: LiveActivityProvider, HomeCardProvider, NotchT
         let act = AsyncStream.makeStream(of: [LiveActivityItem].self)
         self.activitiesStream = act.stream
         self.activitiesContinuation = act.continuation
+        let t = AsyncStream.makeStream(of: NotchToast.self)
+        self.toastStream = t.stream
+        self.toastContinuation = t.continuation
         let home = FileManager.default.homeDirectoryForCurrentUser
         let claude = LocalJSONLUsageProvider(
             providerID: "claude",
@@ -94,8 +100,22 @@ public final class AIUsageModule: LiveActivityProvider, HomeCardProvider, NotchT
         }
 
         let alerts: [LiveActivityItem] = snapshots.compactMap { snap in
-            guard snap.windowUsedRatio >= warningThresholdRatio else { return nil }
-            let pct = Int(snap.windowUsedRatio * 100)
+            guard snap.windowUsedRatio >= warningThresholdRatio else {
+                alertedProviders.remove(snap.id)
+                return nil
+            }
+            let pct = Int(round(snap.windowUsedRatio * 100))
+            if !alertedProviders.contains(snap.id) {
+                alertedProviders.insert(snap.id)
+                toastContinuation?.yield(NotchToast(
+                    title: "\(snap.displayName) — \(pct)% used",
+                    subtitle: "\(snap.windowLabel) almost reached — tap to view",
+                    iconSystemName: "gauge.with.dots.needle.67percent",
+                    accentColorName: pct >= 95 ? "red" : "orange",
+                    targetTabID: "ai",
+                    duration: 4.0
+                ))
+            }
             return LiveActivityItem(
                 id: "ai-limit-\(snap.id)",
                 moduleID: id,

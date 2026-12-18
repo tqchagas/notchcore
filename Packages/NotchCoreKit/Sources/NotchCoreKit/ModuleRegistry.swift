@@ -81,6 +81,16 @@ public final class ModuleRegistry {
             tasks.append(task)
         }
 
+        if let toastProvider = module as? any ToastProvider {
+            let task = Task { [weak self, weak toastProvider] in
+                guard let self, let toastProvider else { return }
+                for await toast in toastProvider.toastStream {
+                    self.liveActivities.presentToast(toast)
+                }
+            }
+            tasks.append(task)
+        }
+
         streamTasks[module.id] = tasks
         await module.start()
     }
