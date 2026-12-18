@@ -32,6 +32,12 @@ packages:
     path: Packages/SystemHUDModule
   DeviceBatteryModule:
     path: Packages/DeviceBatteryModule
+  KeepAwakeModule:
+    path: Packages/KeepAwakeModule
+  UtilitiesModule:
+    path: Packages/UtilitiesModule
+  ScreenshotShelfModule:
+    path: Packages/ScreenshotShelfModule
 
 settings:
   base:
@@ -79,6 +85,9 @@ targets:
       - package: PomodoroModule
       - package: SystemHUDModule
       - package: DeviceBatteryModule
+      - package: KeepAwakeModule
+      - package: UtilitiesModule
+      - package: ScreenshotShelfModule
       - target: notchcore-hook
         embed: true
         copy:

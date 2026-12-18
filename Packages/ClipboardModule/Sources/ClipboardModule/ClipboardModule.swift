@@ -135,6 +135,14 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
             let entry = ClipboardEntry(kind: .text, plainText: text)
             try? await store.insert(entry)
             await reloadEntries()
+
+            let actions = SmartActionDetector.detect(in: text)
+            for action in actions {
+                if case .url(let url) = action {
+                    fetchPageTitle(url: url, entryID: entry.id)
+                }
+            }
+
             let preview = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ")
             let clipped = preview.count > 36 ? String(preview.prefix(36)) + "…" : preview
             toastContinuation?.yield(NotchToast(
@@ -168,6 +176,27 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
                 duration: 2.6
             ))
             runOCROnImage(pngData: png, entryID: id)
+        }
+    }
+
+    private func fetchPageTitle(url: URL, entryID: String) {
+        let storeRef = store
+        Task.detached(priority: .utility) { [weak self] in
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 3.0
+            guard let (data, _) = try? await URLSession.shared.data(for: req) else { return }
+            let prefixData = data.prefix(32_768)
+            guard let html = String(data: prefixData, encoding: .utf8) ?? String(data: prefixData, encoding: .isoLatin1),
+                  let titleRange = html.range(of: "<title[^>]*>(.*?)</title>", options: [.regularExpression, .caseInsensitive]) else {
+                return
+            }
+            let raw = String(html[titleRange])
+            let stripped = raw
+                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !stripped.isEmpty else { return }
+            try? await storeRef.updatePageTitle(stripped, for: entryID)
+            await self?.reloadEntries()
         }
     }
 
@@ -207,8 +236,37 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
     }
 }
 
+private enum ClipboardFilter: String, CaseIterable {
+    case all = "All"
+    case pinned = "Pinned"
+    case links = "Links"
+    case colors = "Colors"
+    case images = "Images"
+}
+
 private struct ClipboardTabView: View {
     @Bindable var module: ClipboardModule
+    @State private var filter: ClipboardFilter = .all
+
+    private var filteredEntries: [ClipboardEntry] {
+        module.entries.filter { entry in
+            switch filter {
+            case .all: return true
+            case .pinned: return entry.isPinned
+            case .images: return entry.kind == .image
+            case .links:
+                return entry.kind == .text && SmartActionDetector.detect(in: entry.plainText).contains {
+                    if case .url = $0 { return true }
+                    return false
+                }
+            case .colors:
+                return entry.kind == .text && SmartActionDetector.detect(in: entry.plainText).contains {
+                    if case .colorHex = $0 { return true }
+                    return false
+                }
+            }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -223,9 +281,25 @@ private struct ClipboardTabView: View {
             .padding(.horizontal, 12)
             .padding(.top, 10)
 
+            HStack(spacing: 6) {
+                ForEach(ClipboardFilter.allCases, id: \.self) { f in
+                    Button(f.rawValue) {
+                        filter = f
+                    }
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(filter == f ? .white : .white.opacity(0.65))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(filter == f ? Color.white.opacity(0.18) : Color.white.opacity(0.06), in: Capsule())
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+
             ScrollView {
                 LazyVStack(spacing: 8) {
-                    ForEach(module.entries) { entry in
+                    ForEach(filteredEntries) { entry in
                         ClipboardRowView(entry: entry) {
                             module.copyEntry(entry)
                         } onTogglePin: {
@@ -247,6 +321,11 @@ private struct ClipboardRowView: View {
 
     var body: some View {
         let actions = entry.kind == .text ? SmartActionDetector.detect(in: entry.plainText) : []
+        let hexSwatch: String? = actions.compactMap {
+            if case .colorHex(let h) = $0 { return h }
+            return nil
+        }.first
+
         HStack(alignment: .top, spacing: 10) {
             if entry.kind == .image, let path = entry.imagePath, let img = NSImage(contentsOfFile: path) {
                 Image(nsImage: img)
@@ -254,23 +333,45 @@ private struct ClipboardRowView: View {
                     .scaledToFill()
                     .frame(width: 40, height: 40)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
+            } else if let hex = hexSwatch, let swatchColor = Color(hexString: hex) {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(swatchColor)
+                    .frame(width: 34, height: 34)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(Color.white.opacity(0.25), lineWidth: 1)
+                    }
             }
 
             VStack(alignment: .leading, spacing: 4) {
+                if let pageTitle = entry.pageTitle, !pageTitle.isEmpty {
+                    Text(pageTitle)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+
                 Text(entry.kind == .image ? (entry.ocrText ?? "Image") : entry.plainText)
                     .font(.caption)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(entry.pageTitle != nil ? .white.opacity(0.65) : .white)
                     .lineLimit(3)
 
                 if !actions.isEmpty {
                     HStack(spacing: 6) {
                         ForEach(Array(actions.enumerated()), id: \.offset) { _, action in
                             Button {
-                                if case .url(let u) = action {
+                                switch action {
+                                case .url(let u):
                                     NSWorkspace.shared.open(u)
-                                } else if case .email(let mail) = action,
-                                          let u = URL(string: "mailto:\(mail)") {
-                                    NSWorkspace.shared.open(u)
+                                case .email(let mail):
+                                    if let u = URL(string: "mailto:\(mail)") {
+                                        NSWorkspace.shared.open(u)
+                                    }
+                                case .colorHex(let hex):
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(hex, forType: .string)
+                                case .longText:
+                                    onCopy()
                                 }
                             } label: {
                                 Label(action.label, systemImage: action.iconSystemName)
@@ -296,6 +397,29 @@ private struct ClipboardRowView: View {
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
         .contentShape(Rectangle())
         .onTapGesture(perform: onCopy)
+    }
+}
+
+private extension Color {
+    init?(hexString: String) {
+        var hex = hexString.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        if hex.count == 3 {
+            hex = hex.map { "\($0)\($0)" }.joined()
+        }
+        guard hex.count == 6 || hex.count == 8, let int = UInt64(hex, radix: 16) else { return nil }
+        let r, g, b, a: Double
+        if hex.count == 6 {
+            r = Double((int >> 16) & 0xFF) / 255.0
+            g = Double((int >> 8) & 0xFF) / 255.0
+            b = Double(int & 0xFF) / 255.0
+            a = 1.0
+        } else {
+            r = Double((int >> 24) & 0xFF) / 255.0
+            g = Double((int >> 16) & 0xFF) / 255.0
+            b = Double((int >> 8) & 0xFF) / 255.0
+            a = Double(int & 0xFF) / 255.0
+        }
+        self.init(.sRGB, red: r, green: g, blue: b, opacity: a)
     }
 }
 

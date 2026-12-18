@@ -450,6 +450,24 @@ public final class GeminiUsageProvider: AIUsageProvider {
 
     public func refresh(now: Date = Date()) async -> AIProviderSnapshot {
         let manualToken = try? keychain.getString(account: "ai.gemini.token")
+        let envKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"]
+
+        // Official Gemini Developer API key (AI Studio) starts with "AIza"
+        if let apiKey = [manualToken, envKey].compactMap({ $0 }).first(where: { $0.hasPrefix("AIza") }) {
+            let valid = await verifyGeminiAPIKey(apiKey)
+            return AIProviderSnapshot(
+                id: providerID,
+                displayName: displayName,
+                iconSystemName: "sparkle",
+                planBadge: valid ? "API Key" : nil,
+                windowUsedRatio: 0,
+                windowLabel: "Developer API",
+                tokensToday: 0,
+                costTodayUSD: 0,
+                statusNote: valid ? "Connected via Gemini Developer API key" : "Invalid Gemini API key"
+            )
+        }
+
         let creds = readOAuthCreds()
         let token = (manualToken?.isEmpty == false ? manualToken : nil) ?? creds?.accessToken
 
@@ -462,7 +480,7 @@ public final class GeminiUsageProvider: AIUsageProvider {
                 windowLabel: "Pro quota",
                 tokensToday: 0,
                 costTodayUSD: 0,
-                statusNote: "Sign in via 'gemini' CLI or save OAuth token in Settings"
+                statusNote: "Save Gemini API Key (AI Studio) in Settings"
             )
         }
 
@@ -475,18 +493,16 @@ public final class GeminiUsageProvider: AIUsageProvider {
         case .success(let buckets):
             return buildSnapshot(buckets: buckets, tierLabel: assist?.tierLabel, now: now)
         case .unauthorized:
-            let account = readActiveAccountEmail()
-            let acctSuffix = account.map { " (\($0))" } ?? ""
             return AIProviderSnapshot(
                 id: providerID,
                 displayName: displayName,
                 iconSystemName: "sparkle",
-                planBadge: assist?.tierLabel,
+                planBadge: "Antigravity",
                 windowUsedRatio: 0,
-                windowLabel: "Pro quota",
+                windowLabel: "Quota",
                 tokensToday: 0,
                 costTodayUSD: 0,
-                statusNote: "OAuth expired\(acctSuffix) — run 'gemini' to refresh or paste token"
+                statusNote: "Legacy Gemini CLI OAuth retired — add AI Studio API key in Settings"
             )
         case .failed(let msg):
             return AIProviderSnapshot(
@@ -501,6 +517,19 @@ public final class GeminiUsageProvider: AIUsageProvider {
                 statusNote: msg
             )
         }
+    }
+
+    private func verifyGeminiAPIKey(_ apiKey: String) async -> Bool {
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1&key=\(apiKey)") else {
+            return false
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 4
+        guard let (_, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse else {
+            return false
+        }
+        return (200..<300).contains(http.statusCode)
     }
 
     public func recentDailySeries(now: Date) -> [DailyTokenPoint] { [] }

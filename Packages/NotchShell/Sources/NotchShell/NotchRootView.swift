@@ -334,8 +334,16 @@ public struct NotchRootView: View {
                 Spacer(minLength: 12)
             }
 
-            // RIGHT OF CAMERA: circular utility action buttons (Pin, Settings, Collapse)
-            HStack(spacing: 8) {
+            // RIGHT OF CAMERA: circular utility action buttons (Detach, Pin, Settings, Collapse)
+            HStack(spacing: 7) {
+                headerCircleButton(
+                    icon: "arrow.up.right.square",
+                    active: viewModel.detachManager.isDetached(viewModel.selectedTabID),
+                    helpText: "Pop tab out to Menu Bar"
+                ) {
+                    detachCurrentTab()
+                }
+
                 headerCircleButton(
                     icon: viewModel.isPinnedOpen ? "pin.fill" : "pin",
                     active: viewModel.isPinnedOpen,
@@ -467,6 +475,27 @@ public struct NotchRootView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.bottom, 14)
+            }
+        }
+    }
+
+    private func detachCurrentTab() {
+        let id = viewModel.selectedTabID
+        switch id {
+        case "home":
+            viewModel.detachManager.toggleDetach(tabID: "home", title: "Home", iconSystemName: "square.grid.2x2", content: AnyView(homeGridView))
+        case "ai":
+            viewModel.detachManager.toggleDetach(tabID: "ai", title: "AI Usage", iconSystemName: "sparkles", content: AnyView(aiSharedTabView))
+        case "settings":
+            viewModel.detachManager.toggleDetach(
+                tabID: "settings",
+                title: "Settings",
+                iconSystemName: "gearshape",
+                content: AnyView(NotchSettingsView(registry: viewModel.registry, onRelayout: onRequestRelayout))
+            )
+        default:
+            if let tab = viewModel.registry.tabs.first(where: { $0.tabID == id }) {
+                viewModel.detachManager.toggleDetach(tabID: tab.tabID, title: tab.tabTitle, iconSystemName: tab.tabIcon, content: tab.makeTabView())
             }
         }
     }

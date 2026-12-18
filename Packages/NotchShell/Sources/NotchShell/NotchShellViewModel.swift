@@ -13,6 +13,7 @@ public enum NotchPresentationState: Equatable, Sendable {
 @Observable
 public final class NotchShellViewModel {
     public let registry: ModuleRegistry
+    public let detachManager = MenuBarDetachManager()
     public var presentation: NotchPresentationState = .collapsed
     public var selectedTabID: String = "home"
     public var isPinnedOpen: Bool = false

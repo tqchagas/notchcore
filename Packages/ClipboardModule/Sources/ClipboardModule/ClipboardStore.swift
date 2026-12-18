@@ -104,6 +104,21 @@ public actor ClipboardStore {
         try pruneUnpinned(keeping: maxUnpinned)
     }
 
+    public func updatePageTitle(_ title: String, for id: String) throws {
+        guard let db else { return }
+        let sql = "UPDATE items SET page_title = ? WHERE id = ?;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, index: 1, title)
+        bindText(stmt, index: 2, id)
+        sqlite3_step(stmt)
+
+        if let entry = fetchByID(id) {
+            try upsertFTS(entry)
+        }
+    }
+
     public func updateOCRText(_ text: String, for id: String) throws {
         guard let db else { return }
         let sql = "UPDATE items SET ocr_text = ? WHERE id = ?;"
