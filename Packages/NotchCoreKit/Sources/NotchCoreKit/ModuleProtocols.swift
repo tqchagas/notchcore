@@ -1,0 +1,162 @@
+import SwiftUI
+
+public enum PermissionKind: String, CaseIterable, Codable, Sendable, Identifiable {
+    case camera
+    case accessibility
+    case automation
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .camera: return "Camera"
+        case .accessibility: return "Accessibility"
+        case .automation: return "Automation"
+        }
+    }
+}
+
+public enum ModuleState: Equatable, Sendable {
+    case stopped
+    case running
+    case needsPermission(PermissionKind)
+    case degraded(reason: String)
+}
+
+@MainActor
+public protocol NotchModule: AnyObject {
+    var id: String { get }
+    var displayName: String { get }
+    var iconSystemName: String { get }
+    var requiredPermissions: [PermissionKind] { get }
+    var state: ModuleState { get }
+    var isEnabledByDefault: Bool { get }
+
+    func start() async
+    func stop() async
+}
+
+public enum LiveActivityPriority: Int, Comparable, Codable, Sendable {
+    case media = 30
+    case runningShell = 50
+    case activeAgent = 60
+    case alert = 80
+    case criticalApproval = 100
+
+    public static func < (lhs: LiveActivityPriority, rhs: LiveActivityPriority) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
+public struct LiveActivityItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let moduleID: String
+    public let title: String
+    public let subtitle: String?
+    public let iconSystemName: String
+    public let accentColorName: String
+    public let priority: LiveActivityPriority
+    public let isAnimated: Bool
+    public let expiresAt: Date?
+    public let createdAt: Date
+
+    public init(
+        id: String,
+        moduleID: String,
+        title: String,
+        subtitle: String? = nil,
+        iconSystemName: String,
+        accentColorName: String = "accent",
+        priority: LiveActivityPriority,
+        isAnimated: Bool = false,
+        expiresAt: Date? = nil,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.moduleID = moduleID
+        self.title = title
+        self.subtitle = subtitle
+        self.iconSystemName = iconSystemName
+        self.accentColorName = accentColorName
+        self.priority = priority
+        self.isAnimated = isAnimated
+        self.expiresAt = expiresAt
+        self.createdAt = createdAt
+    }
+}
+
+@MainActor
+public protocol LiveActivityProvider: NotchModule {
+    var activitiesStream: AsyncStream<[LiveActivityItem]> { get }
+}
+
+@MainActor
+public protocol PeekContentProvider: NotchModule {
+    func makePeekView(for activityID: String) -> AnyView?
+}
+
+public struct OverlayRequest: Identifiable, Sendable {
+    public let id: String
+    public let moduleID: String
+    public let priority: LiveActivityPriority
+    public let requiresKeyFocus: Bool
+    public let viewFactory: @MainActor @Sendable () -> AnyView
+
+    public init(
+        id: String,
+        moduleID: String,
+        priority: LiveActivityPriority,
+        requiresKeyFocus: Bool = false,
+        viewFactory: @escaping @MainActor @Sendable () -> AnyView
+    ) {
+        self.id = id
+        self.moduleID = moduleID
+        self.priority = priority
+        self.requiresKeyFocus = requiresKeyFocus
+        self.viewFactory = viewFactory
+    }
+}
+
+@MainActor
+public protocol InteractiveOverlayProvider: NotchModule {
+    var overlayStream: AsyncStream<OverlayRequest?> { get }
+}
+
+public enum HomeCardSize: String, Codable, Sendable {
+    case compact
+    case wide
+}
+
+@MainActor
+public protocol HomeCardProvider: NotchModule {
+    var defaultCardOrder: Int { get }
+    var cardSize: HomeCardSize { get }
+    func makeHomeCardView() -> AnyView
+}
+
+@MainActor
+public protocol NotchTabProvider: NotchModule {
+    var tabID: String { get }
+    var tabTitle: String { get }
+    var tabIcon: String { get }
+    var defaultTabOrder: Int { get }
+    var requiresKeyFocus: Bool { get }
+    func makeTabView() -> AnyView
+}
+
+public enum SharedTabHost: String, CaseIterable, Sendable {
+    case ai
+}
+
+@MainActor
+public protocol NotchTabSectionProvider: NotchModule {
+    var targetTab: SharedTabHost { get }
+    var defaultSectionOrder: Int { get }
+    func makeSectionView() -> AnyView
+}
+
+@MainActor
+public protocol SettingsSectionProvider: NotchModule {
+    var settingsOrder: Int { get }
+    func makeSettingsView() -> AnyView
+}

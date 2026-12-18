@@ -1,0 +1,53 @@
+import AppKit
+import Combine
+import NotchCoreKit
+import SwiftUI
+
+public enum NotchPresentationState: Equatable, Sendable {
+    case collapsed
+    case peek
+    case expanded
+}
+
+@MainActor
+@Observable
+public final class NotchShellViewModel {
+    public let registry: ModuleRegistry
+    public var presentation: NotchPresentationState = .collapsed
+    public var selectedTabID: String = "home"
+    public var hoverTargetActivityID: String?
+    public var previousFrontmostApp: NSRunningApplication?
+
+    public init(registry: ModuleRegistry) {
+        self.registry = registry
+    }
+
+    public func availableTabIDs() -> [String] {
+        var ids = ["home", "ai"]
+        ids.append(contentsOf: registry.tabs.map(\.tabID))
+        ids.append("settings")
+        return ids
+    }
+
+    public func selectTabByIndex(_ oneBasedIndex: Int) {
+        let ids = availableTabIDs()
+        let idx = oneBasedIndex - 1
+        guard idx >= 0 && idx < ids.count else { return }
+        selectedTabID = ids[idx]
+    }
+
+    public func stepTab(delta: Int) {
+        let ids = availableTabIDs()
+        guard let currentIndex = ids.firstIndex(of: selectedTabID) else { return }
+        let nextIndex = (currentIndex + delta + ids.count) % ids.count
+        selectedTabID = ids[nextIndex]
+    }
+
+    public var currentTabRequiresKeyFocus: Bool {
+        if let overlay = registry.liveActivities.activeOverlay, overlay.requiresKeyFocus {
+            return true
+        }
+        guard presentation == .expanded else { return false }
+        return registry.tabs.first(where: { $0.tabID == selectedTabID })?.requiresKeyFocus ?? false
+    }
+}

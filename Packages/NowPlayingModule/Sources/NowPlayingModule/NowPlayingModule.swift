@@ -1,0 +1,527 @@
+import AppKit
+import Foundation
+import NotchCoreKit
+import SwiftUI
+
+public enum MediaPlayerKind: String, Sendable {
+    case spotify = "Spotify"
+    case appleMusic = "Music"
+}
+
+public struct NowPlayingTrack: Equatable, Sendable {
+    public var player: MediaPlayerKind
+    public var title: String
+    public var artist: String
+    public var album: String
+    public var duration: Double
+    public var position: Double
+    public var isPlaying: Bool
+    public var isShuffled: Bool
+    public var isFavorited: Bool
+    public var appVolume: Double // 0...100
+    public var artworkURL: URL?
+
+    public init(
+        player: MediaPlayerKind,
+        title: String,
+        artist: String,
+        album: String = "",
+        duration: Double = 0,
+        position: Double = 0,
+        isPlaying: Bool = false,
+        isShuffled: Bool = false,
+        isFavorited: Bool = false,
+        appVolume: Double = 80,
+        artworkURL: URL? = nil
+    ) {
+        self.player = player
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.duration = duration
+        self.position = position
+        self.isPlaying = isPlaying
+        self.isShuffled = isShuffled
+        self.isFavorited = isFavorited
+        self.appVolume = appVolume
+        self.artworkURL = artworkURL
+    }
+}
+
+@MainActor
+@Observable
+public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, HomeCardProvider {
+    public let id = "now-playing"
+    public let displayName = "Now Playing"
+    public let iconSystemName = "music.note"
+    public let requiredPermissions: [PermissionKind] = [.automation]
+    public private(set) var state: ModuleState = .stopped
+    public let isEnabledByDefault = true
+
+    public let defaultCardOrder = 10
+    public let cardSize: HomeCardSize = .wide
+
+    public private(set) var currentTrack: NowPlayingTrack?
+    public private(set) var artworkImage: NSImage?
+
+    @ObservationIgnored private var spotifyObserver: NSObjectProtocol?
+    @ObservationIgnored private var musicObserver: NSObjectProtocol?
+    @ObservationIgnored private var progressTask: Task<Void, Never>?
+    @ObservationIgnored private let scriptQueue = DispatchQueue(label: "com.notchcore.nowplaying.applescript", qos: .userInitiated)
+
+    @ObservationIgnored private var activitiesContinuation: AsyncStream<[LiveActivityItem]>.Continuation?
+    @ObservationIgnored public let activitiesStream: AsyncStream<[LiveActivityItem]>
+
+    public init() {
+        let act = AsyncStream.makeStream(of: [LiveActivityItem].self)
+        self.activitiesStream = act.stream
+        self.activitiesContinuation = act.continuation
+    }
+
+    public func start() async {
+        guard state != .running else { return }
+        state = .running
+
+        let center = DistributedNotificationCenter.default()
+        spotifyObserver = center.addObserver(
+            forName: Notification.Name("com.spotify.client.PlaybackStateChanged"),
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let info = note.userInfo ?? [:]
+            let stateStr = (info["Player State"] as? String) ?? ""
+            let title = (info["Name"] as? String) ?? "Unknown"
+            let artist = (info["Artist"] as? String) ?? ""
+            let album = (info["Album"] as? String) ?? ""
+            let durationMs = (info["Duration"] as? Double) ?? 0
+            let pos = (info["Playback Position"] as? Double) ?? 0
+            let artStr = info["Artwork URL"] as? String
+            Task { @MainActor in
+                self?.handleSpotifyFields(stateStr: stateStr, title: title, artist: artist, album: album, durationMs: durationMs, pos: pos, artStr: artStr)
+            }
+        }
+
+        musicObserver = center.addObserver(
+            forName: Notification.Name("com.apple.Music.playerInfo"),
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let info = note.userInfo ?? [:]
+            let stateStr = (info["Player State"] as? String) ?? ""
+            let title = (info["Name"] as? String) ?? "Unknown"
+            let artist = (info["Artist"] as? String) ?? ""
+            let album = (info["Album"] as? String) ?? ""
+            let totalTimeMs = (info["Total Time"] as? Double) ?? 0
+            Task { @MainActor in
+                self?.handleMusicFields(stateStr: stateStr, title: title, artist: artist, album: album, totalTimeMs: totalTimeMs)
+            }
+        }
+
+        await refreshActivePlayer()
+    }
+
+    public func stop() async {
+        let center = DistributedNotificationCenter.default()
+        if let spotifyObserver { center.removeObserver(spotifyObserver) }
+        if let musicObserver { center.removeObserver(musicObserver) }
+        spotifyObserver = nil
+        musicObserver = nil
+        progressTask?.cancel()
+        progressTask = nil
+        currentTrack = nil
+        artworkImage = nil
+        state = .stopped
+        activitiesContinuation?.yield([])
+    }
+
+    public func togglePlayPause() {
+        guard let player = currentTrack?.player else { return }
+        runAppleScript(for: player, command: "playpause")
+        currentTrack?.isPlaying.toggle()
+        syncProgressTimer()
+        publishLiveActivity()
+    }
+
+    public func nextTrack() {
+        guard let player = currentTrack?.player else { return }
+        runAppleScript(for: player, command: "next track")
+    }
+
+    public func previousTrack() {
+        guard let player = currentTrack?.player else { return }
+        runAppleScript(for: player, command: "previous track")
+    }
+
+    public func seek(to seconds: Double) {
+        guard let player = currentTrack?.player else { return }
+        currentTrack?.position = seconds
+        runAppleScript(for: player, command: "set player position to \(seconds)")
+    }
+
+    public func setAppVolume(_ volume: Double) {
+        guard let player = currentTrack?.player else { return }
+        currentTrack?.appVolume = volume
+        runAppleScript(for: player, command: "set sound volume to \(Int(volume))")
+    }
+
+    public func toggleShuffle() {
+        guard let track = currentTrack else { return }
+        let next = !track.isShuffled
+        currentTrack?.isShuffled = next
+        if track.player == .spotify {
+            runAppleScript(for: .spotify, command: "set shuffling to \(next)")
+        } else {
+            runAppleScript(for: .appleMusic, command: "set shuffle enabled to \(next)")
+        }
+    }
+
+    public func toggleFavoriteAppleMusic() {
+        guard let track = currentTrack, track.player == .appleMusic else { return }
+        let next = !track.isFavorited
+        currentTrack?.isFavorited = next
+        runAppleScript(for: .appleMusic, command: "set favorited of current track to \(next)")
+    }
+
+    private func handleSpotifyFields(stateStr: String, title: String, artist: String, album: String, durationMs: Double, pos: Double, artStr: String?) {
+        if stateStr == "Stopped" {
+            currentTrack = nil
+            publishLiveActivity()
+            return
+        }
+        let artURL = artStr.flatMap(URL.init(string:))
+
+        currentTrack = NowPlayingTrack(
+            player: .spotify,
+            title: title,
+            artist: artist,
+            album: album,
+            duration: durationMs / 1000.0,
+            position: pos,
+            isPlaying: stateStr == "Playing",
+            artworkURL: artURL
+        )
+        loadArtwork(url: artURL)
+        syncProgressTimer()
+        publishLiveActivity()
+    }
+
+    private func handleMusicFields(stateStr: String, title: String, artist: String, album: String, totalTimeMs: Double) {
+        if stateStr == "Stopped" {
+            currentTrack = nil
+            publishLiveActivity()
+            return
+        }
+
+        currentTrack = NowPlayingTrack(
+            player: .appleMusic,
+            title: title,
+            artist: artist,
+            album: album,
+            duration: totalTimeMs / 1000.0,
+            position: 0,
+            isPlaying: stateStr == "Playing"
+        )
+        syncProgressTimer()
+        publishLiveActivity()
+    }
+
+    private func refreshActivePlayer() async {
+        // Lightweight check only if Spotify or Music is already running
+        let running = NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)
+        if running.contains("com.spotify.client") {
+            querySpotifyState()
+        } else if running.contains("com.apple.Music") {
+            queryMusicState()
+        }
+    }
+
+    private func querySpotifyState() {
+        let script = """
+        tell application "Spotify"
+            if player state is not stopped then
+                return (name of current track) & "||" & (artist of current track) & "||" & (duration of current track) & "||" & (player position) & "||" & (player state as string) & "||" & (sound volume)
+            end if
+        end tell
+        """
+        executeAppleScript(script) { [weak self] output in
+            guard let output else { return }
+            let parts = output.components(separatedBy: "||")
+            guard parts.count >= 6 else { return }
+            Task { @MainActor in
+                self?.currentTrack = NowPlayingTrack(
+                    player: .spotify,
+                    title: parts[0],
+                    artist: parts[1],
+                    duration: (Double(parts[2]) ?? 0) / 1000.0,
+                    position: Double(parts[3]) ?? 0,
+                    isPlaying: parts[4].lowercased() == "playing",
+                    appVolume: Double(parts[5]) ?? 80
+                )
+                self?.syncProgressTimer()
+                self?.publishLiveActivity()
+            }
+        }
+    }
+
+    private func queryMusicState() {
+        let script = """
+        tell application "Music"
+            if player state is not stopped then
+                return (name of current track) & "||" & (artist of current track) & "||" & (duration of current track) & "||" & (player position) & "||" & (player state as string) & "||" & (sound volume)
+            end if
+        end tell
+        """
+        executeAppleScript(script) { [weak self] output in
+            guard let output else { return }
+            let parts = output.components(separatedBy: "||")
+            guard parts.count >= 6 else { return }
+            Task { @MainActor in
+                self?.currentTrack = NowPlayingTrack(
+                    player: .appleMusic,
+                    title: parts[0],
+                    artist: parts[1],
+                    duration: Double(parts[2]) ?? 0,
+                    position: Double(parts[3]) ?? 0,
+                    isPlaying: parts[4].lowercased() == "playing",
+                    appVolume: Double(parts[5]) ?? 80
+                )
+                self?.syncProgressTimer()
+                self?.publishLiveActivity()
+            }
+        }
+    }
+
+    private func loadArtwork(url: URL?) {
+        guard let url else {
+            artworkImage = nil
+            return
+        }
+        Task {
+            if let (data, _) = try? await URLSession.shared.data(from: url),
+               let img = NSImage(data: data) {
+                self.artworkImage = img
+            }
+        }
+    }
+
+    private func syncProgressTimer() {
+        progressTask?.cancel()
+        progressTask = nil
+        guard currentTrack?.isPlaying == true else { return }
+        progressTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { break }
+                if var track = self.currentTrack, track.isPlaying {
+                    track.position = min(track.duration, track.position + 1)
+                    self.currentTrack = track
+                }
+            }
+        }
+    }
+
+    private func publishLiveActivity() {
+        guard let track = currentTrack else {
+            activitiesContinuation?.yield([])
+            return
+        }
+        activitiesContinuation?.yield([
+            LiveActivityItem(
+                id: "now-playing-active",
+                moduleID: id,
+                title: track.title,
+                subtitle: track.isPlaying ? "▶" : "❚❚",
+                iconSystemName: "music.note",
+                accentColorName: "green",
+                priority: .media,
+                isAnimated: track.isPlaying
+            )
+        ])
+    }
+
+    private func runAppleScript(for player: MediaPlayerKind, command: String) {
+        let source = """
+        tell application "\(player.rawValue)"
+            \(command)
+        end tell
+        """
+        executeAppleScript(source, completion: nil)
+    }
+
+    private func executeAppleScript(_ source: String, completion: (@Sendable (String?) -> Void)?) {
+        scriptQueue.async {
+            var error: NSDictionary?
+            let script = NSAppleScript(source: source)
+            let result = script?.executeAndReturnError(&error)
+            completion?(result?.stringValue)
+        }
+    }
+
+    public func makePeekView(for activityID: String) -> AnyView? {
+        AnyView(NowPlayingPeekView(module: self))
+    }
+
+    public func makeHomeCardView() -> AnyView {
+        AnyView(NowPlayingHomeCardView(module: self))
+    }
+}
+
+private struct NowPlayingPeekView: View {
+    let module: NowPlayingModule
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let img = module.artworkImage {
+                Image(nsImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 34, height: 34)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            } else {
+                Image(systemName: "music.note")
+                    .frame(width: 34, height: 34)
+                    .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(module.currentTrack?.title ?? "Nothing Playing")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(module.currentTrack?.artist ?? "")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            HStack(spacing: 8) {
+                Button { module.previousTrack() } label: {
+                    Image(systemName: "backward.fill")
+                }
+                Button { module.togglePlayPause() } label: {
+                    Image(systemName: module.currentTrack?.isPlaying == true ? "pause.fill" : "play.fill")
+                }
+                Button { module.nextTrack() } label: {
+                    Image(systemName: "forward.fill")
+                }
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+        }
+    }
+}
+
+private struct NowPlayingHomeCardView: View {
+    let module: NowPlayingModule
+
+    var body: some View {
+        if let track = module.currentTrack {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    Group {
+                        if let img = module.artworkImage {
+                            Image(nsImage: img)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Image(systemName: "music.note")
+                                .font(.title3)
+                                .foregroundStyle(.white.opacity(0.7))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background(Color.white.opacity(0.1))
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .gesture(
+                        DragGesture(minimumDistance: 20)
+                            .onEnded { value in
+                                if value.translation.width < -20 {
+                                    module.nextTrack()
+                                } else if value.translation.width > 20 {
+                                    module.previousTrack()
+                                }
+                            }
+                    )
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(track.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(track.artist)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.7))
+                            .lineLimit(1)
+                    }
+
+                    Spacer()
+
+                    if track.player == .appleMusic {
+                        Button {
+                            module.toggleFavoriteAppleMusic()
+                        } label: {
+                            Image(systemName: track.isFavorited ? "star.fill" : "star")
+                                .foregroundStyle(track.isFavorited ? .yellow : .white.opacity(0.6))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if track.duration > 0 {
+                    Slider(
+                        value: Binding(
+                            get: { track.position },
+                            set: { module.seek(to: $0) }
+                        ),
+                        in: 0...max(1, track.duration)
+                    )
+                }
+
+                HStack(spacing: 14) {
+                    Button { module.toggleShuffle() } label: {
+                        Image(systemName: "shuffle")
+                            .foregroundStyle(track.isShuffled ? .green : .white.opacity(0.6))
+                    }
+                    Spacer()
+                    Button { module.previousTrack() } label: {
+                        Image(systemName: "backward.fill")
+                    }
+                    Button { module.togglePlayPause() } label: {
+                        Image(systemName: track.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.title3)
+                    }
+                    Button { module.nextTrack() } label: {
+                        Image(systemName: "forward.fill")
+                    }
+                    Spacer()
+                    HStack(spacing: 4) {
+                        Image(systemName: "speaker.wave.2")
+                            .font(.caption2)
+                        Slider(
+                            value: Binding(
+                                get: { track.appVolume },
+                                set: { module.setAppVolume($0) }
+                            ),
+                            in: 0...100
+                        )
+                        .frame(width: 60)
+                    }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Now Playing", systemImage: "music.note")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                Text("Play Spotify or Apple Music to control playback from the notch.")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+        }
+    }
+}

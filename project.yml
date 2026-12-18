@@ -1,0 +1,74 @@
+name: NotchCore
+options:
+  bundleIdPrefix: com.notchcore
+  deploymentTarget:
+    macOS: "15.0"
+  xcodeVersion: "16.0"
+
+packages:
+  NotchCoreKit:
+    path: Packages/NotchCoreKit
+  NotchShell:
+    path: Packages/NotchShell
+  AIUsageModule:
+    path: Packages/AIUsageModule
+  AgentActivityModule:
+    path: Packages/AgentActivityModule
+  ShellActivityModule:
+    path: Packages/ShellActivityModule
+  TerminalModule:
+    path: Packages/TerminalModule
+  NowPlayingModule:
+    path: Packages/NowPlayingModule
+  ClipboardModule:
+    path: Packages/ClipboardModule
+  FaceUnlockModule:
+    path: Packages/FaceUnlockModule
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+    ENABLE_HARDENED_RUNTIME: YES
+
+targets:
+  notchcore-hook:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Helpers/notchcore-hook/Sources
+    settings:
+      base:
+        PRODUCT_NAME: notchcore-hook
+        CODE_SIGN_IDENTITY: "-"
+
+  NotchCore:
+    type: application
+    platform: macOS
+    sources:
+      - path: App
+        excludes:
+          - "*.plist"
+          - "*.entitlements"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.notchcore.app
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/NotchCore.entitlements
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_HARDENED_RUNTIME: YES
+    dependencies:
+      - package: NotchCoreKit
+      - package: NotchShell
+      - package: AIUsageModule
+      - package: AgentActivityModule
+      - package: ShellActivityModule
+      - package: TerminalModule
+      - package: NowPlayingModule
+      - package: ClipboardModule
+      - package: FaceUnlockModule
+      - target: notchcore-hook
+        embed: true
+        copy:
+          destination: productsDirectory
+          subpath: NotchCore.app/Contents/Helpers

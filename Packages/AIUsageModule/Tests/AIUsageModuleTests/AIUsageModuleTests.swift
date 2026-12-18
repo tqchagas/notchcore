@@ -1,0 +1,43 @@
+import Foundation
+import NotchCoreKit
+import Testing
+@testable import AIUsageModule
+
+@Suite("AIUsageModule Tests")
+struct AIUsageModuleTests {
+    @Test("IncrementalJSONLTailer reads appended chunks, buffers partial lines, and handles rotation")
+    func incrementalTailer() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("session.jsonl")
+        let tailer = IncrementalJSONLTailer()
+
+        let line1 = #"{"timestamp":"2026-12-18T14:00:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":100,"output_tokens":50}}}"# + "\n"
+        let partial = #"{"timestamp":"2026-12-18T14:01:00Z","message":{"model":"claude-sonnet-4","#
+        try (line1 + partial).write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let firstRead = tailer.readNewRecords(from: fileURL)
+        #expect(firstRead.count == 1)
+        #expect(firstRead.first?.inputTokens == 100)
+
+        let rest = #""usage":{"input_tokens":200,"output_tokens":25}}}"# + "\n"
+        let handle = try FileHandle(forWritingTo: fileURL)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(rest.utf8))
+        try handle.close()
+
+        let secondRead = tailer.readNewRecords(from: fileURL)
+        #expect(secondRead.count == 1)
+        #expect(secondRead.first?.inputTokens == 200)
+
+        // Truncate/rotate file -> resets offset
+        let rotated = #"{"timestamp":"2026-12-18T14:02:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":30,"output_tokens":10}}}"# + "\n"
+        try rotated.write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let thirdRead = tailer.readNewRecords(from: fileURL)
+        #expect(thirdRead.count == 1)
+        #expect(thirdRead.first?.inputTokens == 30)
+    }
+}

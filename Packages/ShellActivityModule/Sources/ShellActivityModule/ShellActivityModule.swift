@@ -1,0 +1,247 @@
+import Foundation
+import NotchCoreKit
+import SwiftUI
+
+public struct ShellCommandRecord: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let command: String
+    public let startedAt: Date
+    public var endedAt: Date?
+    public var exitCode: Int?
+
+    public init(id: String, command: String, startedAt: Date = Date(), endedAt: Date? = nil, exitCode: Int? = nil) {
+        self.id = id
+        self.command = command
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.exitCode = exitCode
+    }
+}
+
+@MainActor
+@Observable
+public final class ShellActivityModule: LiveActivityProvider, HomeCardProvider, SettingsSectionProvider {
+    public let id = "shell-activity"
+    public let displayName = "Shell Activity"
+    public let iconSystemName = "terminal.fill"
+    public let requiredPermissions: [PermissionKind] = []
+    public private(set) var state: ModuleState = .stopped
+    public let isEnabledByDefault = true
+
+    public let defaultCardOrder = 30
+    public let cardSize: HomeCardSize = .compact
+    public let settingsOrder = 30
+
+    public var minimumDurationSeconds: TimeInterval = 3.0
+    public var interactiveDenylist: Set<String> = [
+        "vim", "nvim", "nano", "less", "man", "top", "htop", "btop", "ssh", "tmux", "claude", "codex", "lazygit"
+    ]
+
+    public private(set) var activeCommands: [String: ShellCommandRecord] = [:]
+    public private(set) var recentFinished: [ShellCommandRecord] = []
+
+    private let ipcBroker: LocalIPCBroker
+    private var listenTask: Task<Void, Never>?
+    private var promotionTasks: [String: Task<Void, Never>] = [:]
+    private var completionItem: LiveActivityItem?
+
+    @ObservationIgnored private var activitiesContinuation: AsyncStream<[LiveActivityItem]>.Continuation?
+    @ObservationIgnored public let activitiesStream: AsyncStream<[LiveActivityItem]>
+
+    public init(ipcBroker: LocalIPCBroker) {
+        self.ipcBroker = ipcBroker
+        let act = AsyncStream.makeStream(of: [LiveActivityItem].self)
+        self.activitiesStream = act.stream
+        self.activitiesContinuation = act.continuation
+    }
+
+    public func start() async {
+        guard state != .running else { return }
+        state = .running
+        let events = await ipcBroker.events()
+        listenTask = Task { [weak self] in
+            guard let self else { return }
+            for await event in events {
+                if case .envelope(let env) = event, env.source == "shell" {
+                    await self.handleEnvelope(env)
+                }
+            }
+        }
+    }
+
+    public func stop() async {
+        listenTask?.cancel()
+        listenTask = nil
+        promotionTasks.values.forEach { $0.cancel() }
+        promotionTasks.removeAll()
+        activeCommands.removeAll()
+        completionItem = nil
+        state = .stopped
+        activitiesContinuation?.yield([])
+    }
+
+    public func isIgnoredCommand(_ rawCommand: String) -> Bool {
+        let firstToken = rawCommand
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0.isWhitespace })
+            .first
+            .map(String.init) ?? ""
+        let binaryName = URL(fileURLWithPath: firstToken).lastPathComponent
+        return interactiveDenylist.contains(binaryName)
+    }
+
+    public func handleEnvelope(_ env: IPCEnvelope, now: Date = Date()) async {
+        let cmd = env.payload["cmd"] ?? ""
+        let pid = env.payload["pid"] ?? "default"
+        guard !cmd.isEmpty, !isIgnoredCommand(cmd) else { return }
+
+        if env.event == "start" {
+            let record = ShellCommandRecord(id: pid, command: cmd, startedAt: now)
+            activeCommands[pid] = record
+            promotionTasks[pid]?.cancel()
+            let delayNs = UInt64(max(0.1, minimumDurationSeconds) * 1_000_000_000)
+            promotionTasks[pid] = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: delayNs)
+                guard !Task.isCancelled else { return }
+                self?.publishActivities(now: Date())
+            }
+        } else if env.event == "end" {
+            promotionTasks[pid]?.cancel()
+            promotionTasks.removeValue(forKey: pid)
+            guard var record = activeCommands.removeValue(forKey: pid) else { return }
+            let duration = now.timeIntervalSince(record.startedAt)
+            let exitCode = Int(env.payload["exit"] ?? "0") ?? 0
+            record.endedAt = now
+            record.exitCode = exitCode
+
+            if duration >= minimumDurationSeconds {
+                recentFinished.insert(record, at: 0)
+                if recentFinished.count > 10 {
+                    recentFinished.removeLast(recentFinished.count - 10)
+                }
+                let formattedDuration = String(format: "%.1fs", duration)
+                completionItem = LiveActivityItem(
+                    id: "shell-done-\(pid)",
+                    moduleID: id,
+                    title: cmd,
+                    subtitle: exitCode == 0 ? formattedDuration : "exit \(exitCode)",
+                    iconSystemName: exitCode == 0 ? "checkmark.circle.fill" : "xmark.circle.fill",
+                    accentColorName: exitCode == 0 ? "green" : "red",
+                    priority: .runningShell,
+                    expiresAt: now.addingTimeInterval(4.0),
+                    createdAt: now
+                )
+            }
+            publishActivities(now: now)
+        }
+    }
+
+    private func publishActivities(now: Date) {
+        var items: [LiveActivityItem] = []
+        for (_, record) in activeCommands {
+            let elapsed = now.timeIntervalSince(record.startedAt)
+            if elapsed >= minimumDurationSeconds {
+                items.append(LiveActivityItem(
+                    id: "shell-run-\(record.id)",
+                    moduleID: id,
+                    title: record.command,
+                    subtitle: String(format: "%.0fs", elapsed),
+                    iconSystemName: "terminal",
+                    accentColorName: "blue",
+                    priority: .runningShell,
+                    isAnimated: true,
+                    createdAt: record.startedAt
+                ))
+            }
+        }
+        if let done = completionItem, (done.expiresAt ?? .distantPast) > now {
+            items.append(done)
+        } else {
+            completionItem = nil
+        }
+        activitiesContinuation?.yield(items)
+    }
+
+    public func makeHomeCardView() -> AnyView {
+        AnyView(
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Shell Activity", systemImage: "terminal.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                if let active = activeCommands.values.first {
+                    Text("Running: \(active.command)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.blue)
+                        .lineLimit(1)
+                } else if let recent = recentFinished.first {
+                    Text("\(recent.command) (\(recent.exitCode == 0 ? "ok" : "exit \(recent.exitCode ?? 1)"))")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                } else {
+                    Text("Opt-in zsh hook ready.")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+            }
+        )
+    }
+
+    public func makeSettingsView() -> AnyView {
+        AnyView(ShellSettingsSectionView())
+    }
+}
+
+private struct ShellSettingsSectionView: View {
+    @State private var installed = false
+    @State private var errorMessage: String?
+
+    private var zshrcURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".zshrc")
+    }
+
+    private var hookBinaryPath: String {
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/notchcore-hook").path
+        if FileManager.default.isExecutableFile(atPath: bundled) {
+            return bundled
+        }
+        return "notchcore-hook"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Shell Activity (zsh)")
+                .font(.headline)
+                .foregroundStyle(.white)
+
+            HStack {
+                Text("~/.zshrc preexec/precmd hook")
+                    .font(.callout)
+                    .foregroundStyle(.white.opacity(0.9))
+                Spacer()
+                Button(installed ? "Uninstall" : "Install") {
+                    do {
+                        if installed {
+                            try ZshHookInstaller.uninstall(zshrcURL: zshrcURL)
+                        } else {
+                            try ZshHookInstaller.install(zshrcURL: zshrcURL, hookBinaryPath: hookBinaryPath)
+                        }
+                        installed = ZshHookInstaller.isInstalled(zshrcURL: zshrcURL)
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
+                }
+                .controlSize(.small)
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .onAppear {
+            installed = ZshHookInstaller.isInstalled(zshrcURL: zshrcURL)
+        }
+    }
+}
