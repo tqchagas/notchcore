@@ -224,41 +224,43 @@ private struct PomodoroHomeCardView: View {
     let module: PomodoroModule
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Timer", systemImage: "timer")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                Spacer()
+        VStack(alignment: .leading, spacing: 10) {
+            NotchCardHeader("Timer", icon: "timer", tint: NotchTheme.amber) {
                 if module.completedSessionsToday > 0 {
-                    Text("\(module.completedSessionsToday) done")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
+                    NotchMicroBadge("\(module.completedSessionsToday) done", tint: NotchTheme.amber)
                 }
             }
 
             Text(PomodoroModule.formatClock(module.displayedSeconds))
-                .font(.system(size: 24, weight: .bold, design: .monospaced))
-                .foregroundStyle(module.isRunning ? .orange : .white.opacity(0.85))
+                .font(.system(size: 27, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(module.isRunning ? NotchTheme.amber : .white.opacity(0.90))
+                .contentTransition(.numericText())
 
-            HStack(spacing: 6) {
+            Spacer(minLength: 2)
+
+            HStack(spacing: 5) {
                 Button("25m") { module.startPreset(minutes: 25, mode: .focus) }
+                    .buttonStyle(NotchPillButtonStyle())
                 Button("5m") { module.startPreset(minutes: 5, mode: .shortBreak) }
+                    .buttonStyle(NotchPillButtonStyle())
                 Button("SW") { module.startStopwatch() }
-                Spacer()
+                    .buttonStyle(NotchPillButtonStyle())
+                Spacer(minLength: 2)
                 Button {
                     module.togglePauseResume()
                 } label: {
                     Image(systemName: module.isRunning ? "pause.fill" : "play.fill")
                 }
+                .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.amber, isProminent: module.isRunning))
+
                 Button {
                     module.reset()
                 } label: {
                     Image(systemName: "arrow.counterclockwise")
                 }
+                .buttonStyle(NotchPillButtonStyle())
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
         }
     }
 }

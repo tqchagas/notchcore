@@ -25,6 +25,7 @@ public final class NotchWindowController: NSObject {
     private var screenObserver: NSObjectProtocol?
     private var hotKeyRefs: [EventHotKeyRef] = []
     private var hotKeyHandler: EventHandlerRef?
+    private var shrinkFrameTask: Task<Void, Never>?
 
     public static let shadowHorizontalPadding: CGFloat = 24
     public static let shadowBottomPadding: CGFloat = 28
@@ -150,13 +151,28 @@ public final class NotchWindowController: NSObject {
         }
 
         let frame = NotchGeometry.panelFrame(metrics: metrics, contentSize: targetSize)
-        if animated {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.24
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                panel.animator().setFrame(frame, display: true)
+        let currentFrame = panel.frame
+        let isShrinking = (frame.width < currentFrame.width - 2) || (frame.height < currentFrame.height - 2)
+
+        shrinkFrameTask?.cancel()
+        shrinkFrameTask = nil
+
+        if !animated {
+            panel.setFrame(frame, display: true)
+            return
+        }
+
+        if isShrinking {
+            // Let SwiftUI spring-morph the black NotchShape back into the hardware bezel smoothly first,
+            // then shrink the transparent NSPanel so clicks around the notch pass straight through.
+            shrinkFrameTask = Task { [weak self, weak panel] in
+                try? await Task.sleep(for: .milliseconds(270))
+                guard !Task.isCancelled, let panel else { return }
+                panel.setFrame(frame, display: true)
+                self?.shrinkFrameTask = nil
             }
         } else {
+            // Expand the transparent NSPanel immediately so SwiftUI's 120fps spring morph never clips!
             panel.setFrame(frame, display: true)
         }
     }

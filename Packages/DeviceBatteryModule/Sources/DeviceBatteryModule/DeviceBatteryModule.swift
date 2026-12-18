@@ -277,49 +277,47 @@ private struct DeviceBatteryHomeCardView: View {
     let module: DeviceBatteryModule
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("AirPods & Batteries", systemImage: "airpodspro")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
+        VStack(alignment: .leading, spacing: 9) {
+            NotchCardHeader("AirPods & Power", icon: "airpodspro", tint: NotchTheme.green)
 
             if module.devices.isEmpty {
+                Spacer(minLength: 4)
                 Text("No battery devices detected.")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.55))
+                    .font(.system(size: 11))
+                    .foregroundStyle(NotchTheme.textSecondary)
             } else {
-                ForEach(module.devices.prefix(4)) { dev in
+                ForEach(module.devices.prefix(3)) { dev in
+                    let tint = !dev.isConnected ? NotchTheme.textTertiary : (dev.percent <= 20 ? NotchTheme.red : NotchTheme.green)
                     HStack(spacing: 8) {
                         Image(systemName: dev.iconSystemName)
-                            .font(.caption)
-                            .foregroundStyle(!dev.isConnected ? .white.opacity(0.45) : (dev.percent <= 20 ? .red : .green))
-                            .frame(width: 18)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(tint)
+                            .frame(width: 24, height: 24)
+                            .background(tint.opacity(0.16), in: Circle())
 
                         VStack(alignment: .leading, spacing: 1) {
                             Text(dev.name)
-                                .font(.caption.weight(.medium))
+                                .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
                             if let detail = dev.detail {
                                 Text(detail)
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(.white.opacity(0.6))
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(NotchTheme.textSecondary)
                                     .lineLimit(1)
                             }
                         }
 
-                        Spacer()
+                        Spacer(minLength: 4)
 
                         if dev.isBluetoothAudio {
                             Button(module.busyDeviceID == dev.id ? "…" : (dev.isConnected ? "Disconnect" : "Connect")) {
                                 module.toggleBluetoothConnection(deviceID: dev.id)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                            .buttonStyle(NotchPillButtonStyle(tint: dev.isConnected ? nil : NotchTheme.green, isProminent: !dev.isConnected))
                             .disabled(module.busyDeviceID == dev.id)
                         } else {
-                            Text("\(dev.percent)%")
-                                .font(.caption.monospaced().weight(.semibold))
-                                .foregroundStyle(dev.percent <= 20 ? .red : .green)
+                            NotchMicroBadge("\(dev.percent)%", tint: dev.percent <= 20 ? NotchTheme.red : NotchTheme.green)
                         }
                     }
                 }

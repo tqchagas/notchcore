@@ -177,24 +177,29 @@ public final class ShellActivityModule: LiveActivityProvider, ToastProvider, Hom
 
     public func makeHomeCardView() -> AnyView {
         AnyView(
-            VStack(alignment: .leading, spacing: 6) {
-                Label("Shell Activity", systemImage: "terminal.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
+            VStack(alignment: .leading, spacing: 9) {
+                NotchCardHeader("Shell", icon: "terminal.fill", tint: NotchTheme.cyan)
+                Spacer(minLength: 2)
                 if let active = activeCommands.values.first {
-                    Text("Running: \(active.command)")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.blue)
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Circle().fill(NotchTheme.cyan).frame(width: 6, height: 6)
+                        Text(active.command)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(NotchTheme.cyan)
+                            .lineLimit(1)
+                    }
                 } else if let recent = recentFinished.first {
-                    Text("\(recent.command) (\(recent.exitCode == 0 ? "ok" : "exit \(recent.exitCode ?? 1)"))")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.white.opacity(0.75))
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        NotchMicroBadge(recent.exitCode == 0 ? "OK" : "exit \(recent.exitCode ?? 1)", tint: recent.exitCode == 0 ? NotchTheme.green : NotchTheme.red)
+                        Text(recent.command)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .lineLimit(1)
+                    }
                 } else {
-                    Text("Opt-in zsh hook ready.")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.55))
+                    Text("Opt-in zsh hook ready for long commands.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(NotchTheme.textSecondary)
                 }
             }
         )

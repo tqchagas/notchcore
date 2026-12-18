@@ -130,30 +130,30 @@ private struct SystemStatsHomeCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("System", systemImage: "gauge.with.dots.needle.33percent")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
+            NotchCardHeader("System", icon: "gauge.with.dots.needle.33percent", tint: NotchTheme.amber)
 
-            HStack(spacing: 14) {
+            Spacer(minLength: 2)
+
+            HStack(spacing: 12) {
                 ringStat(
                     title: "CPU",
                     percent: module.snapshot.cpuPercent,
                     icon: "cpu",
-                    color: .orange,
+                    color: NotchTheme.amber,
                     subtitle: "Live load"
                 )
                 ringStat(
                     title: "Memory",
                     percent: module.snapshot.memoryPercent,
                     icon: "memorychip",
-                    color: .purple,
+                    color: NotchTheme.purple,
                     subtitle: String(format: "%.1f / %.0f GB", module.snapshot.memoryUsedGB, module.snapshot.memoryTotalGB)
                 )
             }
 
             if module.memoryHistory.count >= 2 {
-                SparklineView(values: module.memoryHistory, color: .purple)
-                    .frame(height: 18)
+                SparklineView(values: module.memoryHistory, color: NotchTheme.purple)
+                    .frame(height: 24)
             }
         }
     }
@@ -163,29 +163,31 @@ private struct SystemStatsHomeCardView: View {
             HStack(spacing: 8) {
                 ZStack {
                     Circle()
-                        .stroke(color.opacity(0.22), lineWidth: 3.5)
+                        .stroke(color.opacity(0.20), lineWidth: 4)
                     Circle()
                         .trim(from: 0, to: CGFloat(min(1, max(0, percent / 100.0))))
-                        .stroke(color, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                        .stroke(color, style: StrokeStyle(lineWidth: 4, lineCap: .round))
                         .rotationEffect(.degrees(-90))
+                        .animation(.easeOut(duration: 0.4), value: percent)
                     Image(systemName: icon)
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(color)
                 }
-                .frame(width: 30, height: 30)
+                .frame(width: 32, height: 32)
 
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text("\(Int(round(percent)))%")
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
+                        .contentTransition(.numericText())
                     Text(title)
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.6))
+                        .font(.system(size: 10))
+                        .foregroundStyle(NotchTheme.textSecondary)
                 }
             }
             Text(subtitle)
                 .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(NotchTheme.textTertiary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -197,13 +199,16 @@ private struct SparklineView: View {
 
     var body: some View {
         GeometryReader { geo in
-            Path { path in
+            let w = geo.size.width
+            let h = geo.size.height
+            let stepX = w / CGFloat(max(1, values.count - 1))
+
+            let linePath = Path { path in
                 guard values.count >= 2 else { return }
-                let stepX = geo.size.width / CGFloat(values.count - 1)
                 for (i, val) in values.enumerated() {
                     let x = CGFloat(i) * stepX
                     let normalized = CGFloat(min(100, max(0, val)) / 100.0)
-                    let y = geo.size.height * (1.0 - normalized)
+                    let y = h * (1.0 - normalized)
                     if i == 0 {
                         path.move(to: CGPoint(x: x, y: y))
                     } else {
@@ -211,7 +216,25 @@ private struct SparklineView: View {
                     }
                 }
             }
-            .stroke(color.opacity(0.85), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+
+            let fillPath = Path { path in
+                guard values.count >= 2 else { return }
+                path.addPath(linePath)
+                path.addLine(to: CGPoint(x: w, y: h))
+                path.addLine(to: CGPoint(x: 0, y: h))
+                path.closeSubpath()
+            }
+
+            ZStack {
+                fillPath.fill(
+                    LinearGradient(
+                        colors: [color.opacity(0.28), color.opacity(0.0)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                linePath.stroke(color, style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+            }
         }
     }
 }

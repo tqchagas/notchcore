@@ -373,32 +373,31 @@ private struct AgentHomeCardView: View {
     let module: AgentActivityModule
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Agents", systemImage: "cpu")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                Spacer()
+        VStack(alignment: .leading, spacing: 9) {
+            NotchCardHeader("Agents", icon: "cpu", tint: NotchTheme.purple) {
                 if module.latestTurnCostUSD > 0 {
-                    Text(String(format: "$%.3f", module.latestTurnCostUSD))
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.purple)
+                    NotchMicroBadge(String(format: "$%.3f", module.latestTurnCostUSD), tint: NotchTheme.purple)
                 }
             }
 
+            Spacer(minLength: 2)
+
             if let tool = module.activeTool {
-                Text("Running: \(tool)")
-                    .font(.caption)
-                    .foregroundStyle(.green)
+                HStack(spacing: 6) {
+                    Circle().fill(NotchTheme.green).frame(width: 6, height: 6)
+                    Text("Running: \(tool)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(NotchTheme.green)
+                }
             } else if let latest = module.recentEntries.first {
                 Text("\(latest.source.capitalized): \(latest.summary)")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.75))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.78))
                     .lineLimit(2)
             } else {
                 Text("Waiting for Claude Code or Codex hooks.")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.55))
+                    .font(.system(size: 11))
+                    .foregroundStyle(NotchTheme.textSecondary)
             }
         }
     }

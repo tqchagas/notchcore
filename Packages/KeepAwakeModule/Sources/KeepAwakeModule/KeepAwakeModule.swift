@@ -11,7 +11,7 @@ public enum KeepAwakeMode: Equatable, Sendable {
 
 @MainActor
 @Observable
-public final class KeepAwakeModule: LiveActivityProvider, PeekContentProvider, ToastProvider, HomeCardProvider {
+public final class KeepAwakeModule: LiveActivityProvider, PeekContentProvider, ToastProvider, HeaderQuickActionProvider, HomeCardProvider {
     public let id = "keep-awake"
     public let displayName = "Keep Awake (Caffeine)"
     public let iconSystemName = "cup.and.saucer.fill"
@@ -21,6 +21,19 @@ public final class KeepAwakeModule: LiveActivityProvider, PeekContentProvider, T
 
     public let defaultCardOrder = 19
     public let cardSize: HomeCardSize = .compact
+    public let headerActionOrder = 10
+
+    public func currentHeaderAction() -> HeaderQuickAction {
+        HeaderQuickAction(
+            id: "hdr-keep-awake",
+            iconSystemName: isActive ? "cup.and.saucer.fill" : "cup.and.saucer",
+            helpText: isActive ? "Keep Awake On (\(remainingText ?? "∞")) — click to turn off" : "Keep Awake (Caffeine)",
+            isActive: isActive,
+            activeAccentName: "orange"
+        ) { [weak self] in
+            self?.toggleIndefinite()
+        }
+    }
 
     public private(set) var mode: KeepAwakeMode = .off
     public private(set) var remainingText: String?
@@ -235,36 +248,27 @@ private struct KeepAwakeHomeCardView: View {
     @Bindable var module: KeepAwakeModule
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Keep Awake", systemImage: "cup.and.saucer.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(module.isActive ? .orange : .white)
-                Spacer()
-                Toggle("", isOn: Binding(
-                    get: { module.isActive },
-                    set: { on in
-                        if on { module.enableIndefinitely() } else { module.disable(emitToast: true) }
-                    }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
+        VStack(alignment: .leading, spacing: 10) {
+            NotchCardHeader("Keep Awake", icon: "cup.and.saucer.fill", tint: module.isActive ? NotchTheme.amber : NotchTheme.textSecondary) {
+                Button(module.isActive ? (module.remainingText ?? "On") : "Off") {
+                    module.toggleIndefinite()
+                }
+                .buttonStyle(NotchPillButtonStyle(tint: module.isActive ? NotchTheme.amber : nil, isProminent: module.isActive))
             }
 
-            Text(module.isActive ? "Staying awake (\(module.remainingText ?? "∞"))" : "Normal macOS sleep")
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.68))
+            Text(module.isActive ? "Display & Mac staying awake" : "Normal macOS sleep")
+                .font(.system(size: 11))
+                .foregroundStyle(NotchTheme.textSecondary)
 
-            HStack(spacing: 6) {
+            Spacer(minLength: 2)
+
+            HStack(spacing: 5) {
                 Button("15m") { module.enable(forMinutes: 15) }
                 Button("30m") { module.enable(forMinutes: 30) }
                 Button("1h") { module.enable(forMinutes: 60) }
-                Button("2h") { module.enable(forMinutes: 120) }
                 Button("∞") { module.enableIndefinitely() }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
+            .buttonStyle(NotchPillButtonStyle())
         }
     }
 }

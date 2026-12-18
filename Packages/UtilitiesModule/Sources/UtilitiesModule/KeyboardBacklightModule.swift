@@ -182,32 +182,25 @@ private struct KeyboardBacklightCardView: View {
     let module: KeyboardBacklightModule
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Keyboard Light", systemImage: "light.max")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                Spacer()
+        VStack(alignment: .leading, spacing: 10) {
+            NotchCardHeader("Keyboard Light", icon: "light.max", tint: NotchTheme.cyan) {
                 Text("\(Int(round(module.brightness * 100)))%")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.white.opacity(0.75))
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.85))
             }
 
-            Slider(
-                value: Binding(
-                    get: { module.brightness },
-                    set: { module.setBrightness($0, showHUD: false) }
-                ),
-                in: 0...1
-            )
+            NotchCapsuleBar(value: module.brightness, tint: .white, height: 6) { ratio in
+                module.setBrightness(ratio, showHUD: false)
+            }
+
+            Spacer(minLength: 2)
 
             HStack(spacing: 6) {
                 Button("Off") { module.setBrightness(0) }
                 Button("50%") { module.setBrightness(0.5) }
                 Button("100%") { module.setBrightness(1.0) }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
+            .buttonStyle(NotchPillButtonStyle())
         }
     }
 }

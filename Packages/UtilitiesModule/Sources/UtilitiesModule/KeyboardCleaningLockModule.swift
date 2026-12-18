@@ -6,7 +6,7 @@ import SwiftUI
 
 @MainActor
 @Observable
-public final class KeyboardCleaningLockModule: LiveActivityProvider, ToastProvider, HomeCardProvider {
+public final class KeyboardCleaningLockModule: LiveActivityProvider, ToastProvider, HeaderQuickActionProvider, HomeCardProvider {
     public let id = "keyboard-cleaning"
     public let displayName = "Keyboard Cleaning Lock"
     public let iconSystemName = "keyboard.badge.eye"
@@ -16,6 +16,23 @@ public final class KeyboardCleaningLockModule: LiveActivityProvider, ToastProvid
 
     public let defaultCardOrder = 27
     public let cardSize: HomeCardSize = .compact
+    public let headerActionOrder = 20
+
+    public func currentHeaderAction() -> HeaderQuickAction {
+        HeaderQuickAction(
+            id: "hdr-clean-lock",
+            iconSystemName: isLocked ? "lock.fill" : "lock.open",
+            helpText: isLocked ? "Unlock keyboard (\(secondsRemaining)s)" : "Lock keyboard for cleaning (⌘⎋ unlocks)",
+            isActive: isLocked,
+            activeAccentName: "orange"
+        ) { [weak self] in
+            if self?.isLocked == true {
+                self?.unlock()
+            } else {
+                self?.lockKeyboard(durationSeconds: 60, cleanScreen: false)
+            }
+        }
+    }
 
     public private(set) var isLocked: Bool = false
     public private(set) var isCleanScreenActive: Bool = false
@@ -240,36 +257,31 @@ private struct KeyboardCleaningCardView: View {
     let module: KeyboardCleaningLockModule
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Clean Lock", systemImage: "keyboard.badge.eye")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(module.isLocked ? .orange : .white)
-                Spacer()
+        VStack(alignment: .leading, spacing: 10) {
+            NotchCardHeader("Clean Lock", icon: "keyboard.badge.eye", tint: module.isLocked ? NotchTheme.amber : NotchTheme.textSecondary) {
                 if module.isLocked {
-                    Text("\(module.secondsRemaining)s")
-                        .font(.caption.monospaced().weight(.bold))
-                        .foregroundStyle(.orange)
+                    NotchMicroBadge("\(module.secondsRemaining)s", tint: NotchTheme.amber)
                 }
             }
 
-            Text(module.statusMessage ?? "Lock keys to wipe keyboard. ⌘⎋ unlocks instantly.")
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.65))
+            Text(module.statusMessage ?? "Lock keys to wipe safely. ⌘⎋ unlocks instantly.")
+                .font(.system(size: 11))
+                .foregroundStyle(NotchTheme.textSecondary)
                 .lineLimit(2)
+
+            Spacer(minLength: 2)
 
             HStack(spacing: 6) {
                 if module.isLocked {
                     Button("Unlock Now") { module.unlock() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.green)
+                        .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.green, isProminent: true))
                 } else {
                     Button("Lock Keys") { module.lockKeyboard(durationSeconds: 60, cleanScreen: false) }
+                        .buttonStyle(NotchPillButtonStyle())
                     Button("Clean Screen") { module.lockKeyboard(durationSeconds: 60, cleanScreen: true) }
+                        .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.amber))
                 }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
         }
     }
 }

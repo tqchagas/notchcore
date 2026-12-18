@@ -191,6 +191,37 @@ public protocol NotchTabSectionProvider: NotchModule {
     func makeSectionView() -> AnyView
 }
 
+public struct HeaderQuickAction: Identifiable, Sendable {
+    public let id: String
+    public let iconSystemName: String
+    public let helpText: String
+    public let isActive: Bool
+    public let activeAccentName: String
+    public let action: @MainActor @Sendable () -> Void
+
+    public init(
+        id: String,
+        iconSystemName: String,
+        helpText: String,
+        isActive: Bool,
+        activeAccentName: String = "orange",
+        action: @escaping @MainActor @Sendable () -> Void
+    ) {
+        self.id = id
+        self.iconSystemName = iconSystemName
+        self.helpText = helpText
+        self.isActive = isActive
+        self.activeAccentName = activeAccentName
+        self.action = action
+    }
+}
+
+@MainActor
+public protocol HeaderQuickActionProvider: NotchModule {
+    var headerActionOrder: Int { get }
+    func currentHeaderAction() -> HeaderQuickAction
+}
+
 @MainActor
 public protocol SettingsSectionProvider: NotchModule {
     var settingsOrder: Int { get }

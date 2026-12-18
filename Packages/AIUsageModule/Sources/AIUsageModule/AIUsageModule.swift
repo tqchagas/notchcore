@@ -259,58 +259,52 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
 private struct AIUsageHomeCardView: View {
     let module: AIUsageModule
 
+    private func meterColor(for ratio: Double) -> Color {
+        if ratio >= 0.90 { return NotchTheme.red }
+        if ratio >= 0.70 { return NotchTheme.amber }
+        return NotchTheme.blue
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("AI Usage", systemImage: "chart.bar.xaxis")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                Spacer()
-                let totalCost = module.snapshots.reduce(0) { $0 + $1.costTodayUSD }
+        VStack(alignment: .leading, spacing: 9) {
+            let totalCost = module.snapshots.reduce(0) { $0 + $1.costTodayUSD }
+            NotchCardHeader("AI Limits", icon: "sparkles", tint: NotchTheme.purple) {
                 if totalCost > 0 {
-                    Text(String(format: "$%.2f", totalCost))
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.green)
+                    NotchMicroBadge(String(format: "$%.2f", totalCost), tint: NotchTheme.green)
                 }
             }
 
             ForEach(module.snapshots.prefix(3)) { snap in
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack {
+                    HStack(spacing: 5) {
                         Text(snap.displayName)
-                            .font(.caption.weight(.medium))
+                            .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.white)
+                            .lineLimit(1)
                         if let badge = snap.planBadge {
-                            Text(badge)
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.75))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(Color.white.opacity(0.12), in: Capsule())
+                            NotchMicroBadge(badge)
                         }
-                        Spacer()
+                        Spacer(minLength: 4)
                         Text("\(Int(round(snap.windowUsedRatio * 100)))%")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.white.opacity(0.85))
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundStyle(meterColor(for: snap.windowUsedRatio))
                         if let reset = snap.resetCountdownText {
-                            Text("· \(reset)")
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.5))
+                            Text(reset)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(NotchTheme.textTertiary)
                         }
                     }
-                    ProgressView(value: snap.windowUsedRatio)
-                        .tint(snap.windowUsedRatio >= 0.8 ? .orange : .accentColor)
+                    NotchCapsuleBar(value: snap.windowUsedRatio, tint: meterColor(for: snap.windowUsedRatio), height: 4.5)
 
                     if let secRatio = snap.secondaryWindowUsedRatio {
-                        HStack {
+                        HStack(spacing: 6) {
                             Text(snap.secondaryWindowLabel ?? "7d")
-                                .font(.system(size: 9))
-                                .foregroundStyle(.white.opacity(0.55))
-                            ProgressView(value: secRatio)
-                                .tint(secRatio >= 0.8 ? .orange : .purple)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(NotchTheme.textSecondary)
+                            NotchCapsuleBar(value: secRatio, tint: secRatio >= 0.85 ? NotchTheme.amber : NotchTheme.purple, height: 3.5)
                             Text("\(Int(round(secRatio * 100)))%")
-                                .font(.system(size: 9, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.7))
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(NotchTheme.textSecondary)
                         }
                     }
                 }
@@ -322,17 +316,21 @@ private struct AIUsageHomeCardView: View {
 private struct AIUsageSectionView: View {
     let module: AIUsageModule
 
+    private func meterColor(for ratio: Double) -> Color {
+        if ratio >= 0.90 { return NotchTheme.red }
+        if ratio >= 0.70 { return NotchTheme.amber }
+        return NotchTheme.blue
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("AI Usage & Rate Limits")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                Spacer()
-                Button("Refresh") {
+            NotchCardHeader("AI Usage & Rate Limits", icon: "sparkles", tint: NotchTheme.purple) {
+                Button {
                     Task { await module.refreshNow() }
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
                 }
-                .controlSize(.small)
+                .buttonStyle(NotchPillButtonStyle())
             }
 
             if !module.dailySeries.isEmpty {
@@ -341,81 +339,80 @@ private struct AIUsageSectionView: View {
                         x: .value("Day", point.date, unit: .day),
                         y: .value("Tokens", point.tokens)
                     )
-                    .foregroundStyle(Color.accentColor.gradient)
+                    .foregroundStyle(NotchTheme.purple.gradient)
+                    .cornerRadius(4)
                 }
-                .frame(height: 110)
+                .frame(height: 100)
             }
 
             ForEach(module.snapshots) { snap in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Label(snap.displayName, systemImage: snap.iconSystemName)
-                            .font(.subheadline.weight(.medium))
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 6) {
+                        Image(systemName: snap.iconSystemName)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(NotchTheme.purple)
+                        Text(snap.displayName)
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white)
                         if let badge = snap.planBadge {
-                            Text(badge)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.8))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.white.opacity(0.14), in: Capsule())
+                            NotchMicroBadge(badge)
                         }
                         Spacer()
                         if snap.costTodayUSD > 0 {
-                            Text(String(format: "$%.3f today", snap.costTodayUSD))
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.green)
+                            NotchMicroBadge(String(format: "$%.3f today", snap.costTodayUSD), tint: NotchTheme.green)
                         }
                     }
 
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 2) {
                         HStack {
                             Text(snap.windowLabel)
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.7))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(NotchTheme.textSecondary)
                             Spacer()
                             Text("\(Int(round(snap.windowUsedRatio * 100)))%")
-                                .font(.caption2.monospaced().weight(.semibold))
-                                .foregroundStyle(.white)
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundStyle(meterColor(for: snap.windowUsedRatio))
                             if let reset = snap.resetCountdownText {
                                 Text("• reset \(reset)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.55))
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(NotchTheme.textTertiary)
                             }
                         }
-                        ProgressView(value: snap.windowUsedRatio)
-                            .tint(snap.windowUsedRatio >= 0.8 ? .orange : .accentColor)
+                        NotchCapsuleBar(value: snap.windowUsedRatio, tint: meterColor(for: snap.windowUsedRatio), height: 5.5)
                     }
 
                     if let secRatio = snap.secondaryWindowUsedRatio {
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: 2) {
                             HStack {
                                 Text(snap.secondaryWindowLabel ?? "7d window")
-                                    .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.7))
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(NotchTheme.textSecondary)
                                 Spacer()
                                 Text("\(Int(round(secRatio * 100)))%")
-                                    .font(.caption2.monospaced().weight(.semibold))
-                                    .foregroundStyle(.white)
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(secRatio >= 0.85 ? NotchTheme.amber : NotchTheme.purple)
                                 if let reset = snap.secondaryResetCountdownText {
                                     Text("• reset \(reset)")
-                                        .font(.caption2)
-                                        .foregroundStyle(.white.opacity(0.55))
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(NotchTheme.textTertiary)
                                 }
                             }
-                            ProgressView(value: secRatio)
-                                .tint(secRatio >= 0.8 ? .orange : .purple)
+                            NotchCapsuleBar(value: secRatio, tint: secRatio >= 0.85 ? NotchTheme.amber : NotchTheme.purple, height: 5)
                         }
                     }
 
                     if let note = snap.statusNote {
                         Text(note)
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.55))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(NotchTheme.textSecondary)
                     }
                 }
-                .padding(8)
-                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+                .padding(10)
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5)
+                }
             }
         }
     }

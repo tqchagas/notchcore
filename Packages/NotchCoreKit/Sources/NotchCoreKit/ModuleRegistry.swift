@@ -135,6 +135,14 @@ public final class ModuleRegistry {
             .sorted { $0.settingsOrder < $1.settingsOrder }
     }
 
+    public var headerQuickActions: [HeaderQuickAction] {
+        modules
+            .compactMap { $0 as? any HeaderQuickActionProvider }
+            .filter { settings.isModuleEnabled($0.id, defaultValue: $0.isEnabledByDefault) }
+            .sorted { $0.headerActionOrder < $1.headerActionOrder }
+            .map { $0.currentHeaderAction() }
+    }
+
     public func peekView(for activity: LiveActivityItem) -> AnyView? {
         guard let provider = modules.first(where: { $0.id == activity.moduleID }) as? any PeekContentProvider else {
             return nil

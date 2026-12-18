@@ -539,23 +539,36 @@ private struct NowPlayingHomeCardView: View {
 
     var body: some View {
         if let track = module.currentTrack {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    Group {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 11) {
+                    ZStack {
                         if let img = module.artworkImage {
                             Image(nsImage: img)
                                 .resizable()
                                 .scaledToFill()
+                                .frame(width: 46, height: 46)
+                                .blur(radius: 14)
+                                .opacity(0.45)
+                            Image(nsImage: img)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 46, height: 46)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         } else {
-                            Image(systemName: "music.note")
-                                .font(.title3)
-                                .foregroundStyle(.white.opacity(0.7))
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(Color.white.opacity(0.1))
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.white.opacity(0.09))
+                                .frame(width: 46, height: 46)
+                                .overlay {
+                                    Image(systemName: "music.note")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(NotchTheme.green)
+                                }
                         }
                     }
-                    .frame(width: 44, height: 44)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
+                    }
                     .gesture(
                         DragGesture(minimumDistance: 20)
                             .onEnded { value in
@@ -569,80 +582,117 @@ private struct NowPlayingHomeCardView: View {
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title)
-                            .font(.subheadline.weight(.semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                         Text(track.artist)
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.7))
+                            .font(.system(size: 11))
+                            .foregroundStyle(NotchTheme.textSecondary)
                             .lineLimit(1)
                     }
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
                     if track.player == .appleMusic {
                         Button {
                             module.toggleFavoriteAppleMusic()
                         } label: {
                             Image(systemName: track.isFavorited ? "star.fill" : "star")
-                                .foregroundStyle(track.isFavorited ? .yellow : .white.opacity(0.6))
+                                .font(.system(size: 12))
+                                .foregroundStyle(track.isFavorited ? NotchTheme.amber : NotchTheme.textSecondary)
                         }
                         .buttonStyle(.plain)
                     }
                 }
 
                 if track.duration > 0 {
-                    Slider(
-                        value: Binding(
-                            get: { track.position },
-                            set: { module.seek(to: $0) }
-                        ),
-                        in: 0...max(1, track.duration)
-                    )
+                    VStack(spacing: 2) {
+                        NotchCapsuleBar(
+                            value: track.position / max(1, track.duration),
+                            tint: .white,
+                            height: 4.5
+                        ) { ratio in
+                            module.seek(to: ratio * track.duration)
+                        }
+                        HStack {
+                            Text(formatTime(track.position))
+                            Spacer()
+                            Text(formatTime(track.duration))
+                        }
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(NotchTheme.textTertiary)
+                    }
                 }
 
-                HStack(spacing: 14) {
+                HStack(spacing: 12) {
                     Button { module.toggleShuffle() } label: {
                         Image(systemName: "shuffle")
-                            .foregroundStyle(track.isShuffled ? .green : .white.opacity(0.6))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(track.isShuffled ? NotchTheme.green : NotchTheme.textSecondary)
                     }
+
                     Spacer()
+
                     Button { module.previousTrack() } label: {
                         Image(systemName: "backward.fill")
+                            .font(.system(size: 12))
                     }
+
                     Button { module.togglePlayPause() } label: {
-                        Image(systemName: track.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                            .font(.title3)
+                        Image(systemName: track.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.black)
+                            .frame(width: 28, height: 28)
+                            .background(Color.white, in: Circle())
                     }
+
                     Button { module.nextTrack() } label: {
                         Image(systemName: "forward.fill")
+                            .font(.system(size: 12))
                     }
+
                     Spacer()
+
                     HStack(spacing: 4) {
-                        Image(systemName: "speaker.wave.2")
-                            .font(.caption2)
-                        Slider(
-                            value: Binding(
-                                get: { track.appVolume },
-                                set: { module.setAppVolume($0) }
-                            ),
-                            in: 0...100
-                        )
-                        .frame(width: 60)
+                        Image(systemName: "speaker.wave.1.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(NotchTheme.textSecondary)
+                        NotchCapsuleBar(
+                            value: track.appVolume / 100.0,
+                            tint: Color.white.opacity(0.85),
+                            height: 3.5
+                        ) { ratio in
+                            module.setAppVolume(ratio * 100.0)
+                        }
+                        .frame(width: 44)
                     }
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.white)
             }
         } else {
-            VStack(alignment: .leading, spacing: 6) {
-                Label("Now Playing", systemImage: "music.note")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                Text("Play Spotify or Apple Music to control playback from the notch.")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.55))
+            VStack(alignment: .leading, spacing: 10) {
+                NotchCardHeader("Now Playing", icon: "music.note", tint: NotchTheme.green)
+                Spacer(minLength: 4)
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.white.opacity(0.06))
+                        .frame(width: 40, height: 40)
+                        .overlay {
+                            Image(systemName: "waveform")
+                                .foregroundStyle(NotchTheme.textTertiary)
+                        }
+                    Text("Play Spotify or Apple Music to control playback here.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(NotchTheme.textSecondary)
+                        .lineLimit(2)
+                }
             }
         }
+    }
+
+    private func formatTime(_ secs: Double) -> String {
+        let total = max(0, Int(secs))
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 }
