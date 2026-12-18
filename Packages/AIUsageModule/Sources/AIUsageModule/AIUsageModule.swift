@@ -44,11 +44,9 @@ public final class AIUsageModule: LiveActivityProvider, HomeCardProvider, NotchT
             iconSystemName: "sparkles",
             rootDirectory: home.appendingPathComponent(".claude/projects")
         )
-        let codex = LocalJSONLUsageProvider(
-            providerID: "codex",
-            displayName: "Codex",
-            iconSystemName: "terminal",
-            rootDirectory: home.appendingPathComponent(".codex/sessions")
+        let codex = CodexUsageProvider(
+            sessionsDir: home.appendingPathComponent(".codex/sessions"),
+            authFileURL: home.appendingPathComponent(".codex/auth.json")
         )
         let cursor = CursorUsageProvider(keychain: keychain)
         let copilot = CopilotUsageProvider(keychain: keychain)
@@ -150,13 +148,39 @@ private struct AIUsageHomeCardView: View {
                         Text(snap.displayName)
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.white)
+                        if let badge = snap.planBadge {
+                            Text(badge)
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.75))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.white.opacity(0.12), in: Capsule())
+                        }
                         Spacer()
-                        Text("\(Int(snap.windowUsedRatio * 100))%")
+                        Text("\(Int(round(snap.windowUsedRatio * 100)))%")
                             .font(.caption2.monospaced())
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(.white.opacity(0.85))
+                        if let reset = snap.resetCountdownText {
+                            Text("· \(reset)")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.5))
+                        }
                     }
                     ProgressView(value: snap.windowUsedRatio)
                         .tint(snap.windowUsedRatio >= 0.8 ? .orange : .accentColor)
+
+                    if let secRatio = snap.secondaryWindowUsedRatio {
+                        HStack {
+                            Text(snap.secondaryWindowLabel ?? "7d")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.white.opacity(0.55))
+                            ProgressView(value: secRatio)
+                                .tint(secRatio >= 0.8 ? .orange : .purple)
+                            Text("\(Int(round(secRatio * 100)))%")
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.7))
+                        }
+                    }
                 }
             }
         }
@@ -191,25 +215,67 @@ private struct AIUsageSectionView: View {
             }
 
             ForEach(module.snapshots) { snap in
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Label(snap.displayName, systemImage: snap.iconSystemName)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.white)
+                        if let badge = snap.planBadge {
+                            Text(badge)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.8))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.white.opacity(0.14), in: Capsule())
+                        }
                         Spacer()
                         if snap.costTodayUSD > 0 {
                             Text(String(format: "$%.3f today", snap.costTodayUSD))
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.green)
                         }
-                        if let reset = snap.resetCountdownText {
-                            Text("reset \(reset)")
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(snap.windowLabel)
                                 .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.6))
+                                .foregroundStyle(.white.opacity(0.7))
+                            Spacer()
+                            Text("\(Int(round(snap.windowUsedRatio * 100)))%")
+                                .font(.caption2.monospaced().weight(.semibold))
+                                .foregroundStyle(.white)
+                            if let reset = snap.resetCountdownText {
+                                Text("• reset \(reset)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.55))
+                            }
+                        }
+                        ProgressView(value: snap.windowUsedRatio)
+                            .tint(snap.windowUsedRatio >= 0.8 ? .orange : .accentColor)
+                    }
+
+                    if let secRatio = snap.secondaryWindowUsedRatio {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(snap.secondaryWindowLabel ?? "7d window")
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.7))
+                                Spacer()
+                                Text("\(Int(round(secRatio * 100)))%")
+                                    .font(.caption2.monospaced().weight(.semibold))
+                                    .foregroundStyle(.white)
+                                if let reset = snap.secondaryResetCountdownText {
+                                    Text("• reset \(reset)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.white.opacity(0.55))
+                                }
+                            }
+                            ProgressView(value: secRatio)
+                                .tint(secRatio >= 0.8 ? .orange : .purple)
                         }
                     }
-                    ProgressView(value: snap.windowUsedRatio)
-                        .tint(snap.windowUsedRatio >= 0.8 ? .orange : .accentColor)
+
                     if let note = snap.statusNote {
                         Text(note)
                             .font(.caption2)

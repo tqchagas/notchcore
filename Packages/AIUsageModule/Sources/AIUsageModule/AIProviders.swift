@@ -121,6 +121,299 @@ public final class LocalJSONLUsageProvider: AIUsageProvider {
 }
 
 @MainActor
+public final class CodexUsageProvider: AIUsageProvider {
+    public let providerID = "codex"
+    public let displayName = "Codex"
+
+    public struct RateLimitWindow: Equatable, Sendable {
+        public let usedPercent: Double
+        public let windowSeconds: TimeInterval
+        public let resetsAt: Date?
+
+        public init(usedPercent: Double, windowSeconds: TimeInterval, resetsAt: Date?) {
+            self.usedPercent = usedPercent
+            self.windowSeconds = windowSeconds
+            self.resetsAt = resetsAt
+        }
+    }
+
+    public struct ParsedRateLimits: Equatable, Sendable {
+        public let planType: String?
+        public let primary: RateLimitWindow?
+        public let secondary: RateLimitWindow?
+    }
+
+    private let sessionsDir: URL
+    private let authFileURL: URL
+    private let tailer = IncrementalJSONLTailer()
+    private let pricing = ModelPricingCatalog.default
+    private var records: [TokenUsageRecord] = []
+
+    public init(
+        sessionsDir: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/sessions"),
+        authFileURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/auth.json")
+    ) {
+        self.sessionsDir = sessionsDir
+        self.authFileURL = authFileURL
+    }
+
+    public func refresh(now: Date = Date()) async -> AIProviderSnapshot {
+        scanSessionsDirectory()
+        let cutoff7d = now.addingTimeInterval(-7 * 24 * 3600)
+        records.removeAll { $0.timestamp < cutoff7d }
+
+        let todayStart = Calendar.current.startOfDay(for: now)
+        var todayTokens = 0
+        var todayCost = 0.0
+        for r in records where r.timestamp >= todayStart {
+            todayTokens += r.totalTokens
+            todayCost += pricing.costUSD(for: r)
+        }
+
+        // 1. Live Codex rate limits via ChatGPT wham/usage using ~/.codex/auth.json
+        if let live = await fetchLiveRateLimits() {
+            return makeSnapshot(from: live, now: now, todayTokens: todayTokens, todayCost: todayCost, statusNote: nil)
+        }
+
+        // 2. Offline fallback: latest rate_limits embedded in newest Codex rollout JSONL
+        if let local = readLatestLocalRateLimits() {
+            return makeSnapshot(from: local, now: now, todayTokens: todayTokens, todayCost: todayCost, statusNote: "From local rollout log")
+        }
+
+        return AIProviderSnapshot(
+            id: providerID,
+            displayName: displayName,
+            iconSystemName: "terminal",
+            windowUsedRatio: 0,
+            windowLabel: "5h window",
+            tokensToday: todayTokens,
+            costTodayUSD: todayCost,
+            statusNote: "Sign in to Codex CLI to sync limits"
+        )
+    }
+
+    public func recentDailySeries(now: Date = Date()) -> [DailyTokenPoint] {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: now)
+        var buckets: [Date: (tokens: Int, cost: Double)] = [:]
+        for offset in 0..<7 {
+            if let day = cal.date(byAdding: .day, value: -offset, to: today) {
+                buckets[day] = (0, 0)
+            }
+        }
+        for r in records {
+            let day = cal.startOfDay(for: r.timestamp)
+            if var existing = buckets[day] {
+                existing.tokens += r.totalTokens
+                existing.cost += pricing.costUSD(for: r)
+                buckets[day] = existing
+            }
+        }
+        return buckets.keys.sorted().map { day in
+            let b = buckets[day]!
+            return DailyTokenPoint(date: day, tokens: b.tokens, costUSD: b.cost)
+        }
+    }
+
+    nonisolated public static func parseWhamUsageResponse(_ data: Data) -> ParsedRateLimits? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let plan = json["plan_type"] as? String
+        guard let rl = json["rate_limit"] as? [String: Any] else { return nil }
+
+        func parseWindow(_ dict: [String: Any]?) -> RateLimitWindow? {
+            guard let dict else { return nil }
+            let pct = (dict["used_percent"] as? Double)
+                ?? (dict["used_percent"] as? Int).map(Double.init)
+                ?? 0
+            let winSecs = (dict["limit_window_seconds"] as? Double)
+                ?? (dict["limit_window_seconds"] as? Int).map(Double.init)
+                ?? 18000
+            let resetEpoch = (dict["reset_at"] as? Double)
+                ?? (dict["reset_at"] as? Int).map(Double.init)
+            return RateLimitWindow(
+                usedPercent: pct,
+                windowSeconds: winSecs,
+                resetsAt: resetEpoch.map(Date.init(timeIntervalSince1970:))
+            )
+        }
+
+        let primary = parseWindow(rl["primary_window"] as? [String: Any])
+        let secondary = parseWindow(rl["secondary_window"] as? [String: Any])
+        guard primary != nil || secondary != nil else { return nil }
+        return ParsedRateLimits(planType: plan, primary: primary, secondary: secondary)
+    }
+
+    nonisolated public static func parseRolloutRateLimitsLine(_ line: String) -> ParsedRateLimits? {
+        guard let data = line.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["type"] as? String == "event_msg",
+              let payload = json["payload"] as? [String: Any],
+              payload["type"] as? String == "token_count",
+              let rl = payload["rate_limits"] as? [String: Any] else {
+            return nil
+        }
+
+        func parseWindow(_ dict: [String: Any]?) -> RateLimitWindow? {
+            guard let dict else { return nil }
+            let pct = (dict["used_percent"] as? Double)
+                ?? (dict["used_percent"] as? Int).map(Double.init)
+                ?? 0
+            let mins = (dict["window_minutes"] as? Double)
+                ?? (dict["window_minutes"] as? Int).map(Double.init)
+                ?? 300
+            let resetEpoch = (dict["resets_at"] as? Double)
+                ?? (dict["resets_at"] as? Int).map(Double.init)
+            return RateLimitWindow(
+                usedPercent: pct,
+                windowSeconds: mins * 60,
+                resetsAt: resetEpoch.map(Date.init(timeIntervalSince1970:))
+            )
+        }
+
+        let plan = rl["plan_type"] as? String
+        let primary = parseWindow(rl["primary"] as? [String: Any])
+        let secondary = parseWindow(rl["secondary"] as? [String: Any])
+        guard primary != nil || secondary != nil else { return nil }
+        return ParsedRateLimits(planType: plan, primary: primary, secondary: secondary)
+    }
+
+    private func fetchLiveRateLimits() async -> ParsedRateLimits? {
+        guard let authData = try? Data(contentsOf: authFileURL),
+              let authJSON = try? JSONSerialization.jsonObject(with: authData) as? [String: Any],
+              let tokens = authJSON["tokens"] as? [String: Any],
+              let accessToken = tokens["access_token"] as? String,
+              !accessToken.isEmpty,
+              let url = URL(string: "https://chatgpt.com/backend-api/wham/usage") else {
+            return nil
+        }
+
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 5
+        req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        if let accountId = tokens["account_id"] as? String, !accountId.isEmpty {
+            req.setValue(accountId, forHTTPHeaderField: "ChatGPT-Account-Id")
+        }
+        req.setValue("NotchCore/0.1", forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return Self.parseWhamUsageResponse(data)
+    }
+
+    private func readLatestLocalRateLimits() -> ParsedRateLimits? {
+        guard FileManager.default.fileExists(atPath: sessionsDir.path),
+              let enumerator = FileManager.default.enumerator(
+                at: sessionsDir,
+                includingPropertiesForKeys: [.contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+              ) else {
+            return nil
+        }
+
+        var files: [(url: URL, mtime: Date)] = []
+        for case let url as URL in enumerator where url.pathExtension == "jsonl" {
+            let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            files.append((url, mtime))
+        }
+        files.sort { $0.mtime > $1.mtime }
+
+        for entry in files.prefix(5) {
+            guard let content = try? String(contentsOf: entry.url, encoding: .utf8) else { continue }
+            for line in content.split(separator: "\n").reversed() {
+                if line.contains("\"token_count\""),
+                   let parsed = Self.parseRolloutRateLimitsLine(String(line)) {
+                    return parsed
+                }
+            }
+        }
+        return nil
+    }
+
+    private func scanSessionsDirectory() {
+        guard FileManager.default.fileExists(atPath: sessionsDir.path),
+              let enumerator = FileManager.default.enumerator(
+                at: sessionsDir,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+              ) else {
+            return
+        }
+        for case let fileURL as URL in enumerator where fileURL.pathExtension == "jsonl" {
+            let newRecords = tailer.readNewRecords(from: fileURL)
+            if !newRecords.isEmpty {
+                records.append(contentsOf: newRecords)
+            }
+        }
+    }
+
+    private func makeSnapshot(
+        from parsed: ParsedRateLimits,
+        now: Date,
+        todayTokens: Int,
+        todayCost: Double,
+        statusNote: String?
+    ) -> AIProviderSnapshot {
+        let primary = parsed.primary
+        let primaryExpired = (primary?.resetsAt.map { $0 <= now } ?? false)
+        let primaryRatio = primaryExpired ? 0.0 : ((primary?.usedPercent ?? 0) / 100.0)
+        let primaryLabel = Self.formatWindowLabel(seconds: primary?.windowSeconds ?? 18000)
+        let primaryReset = primaryExpired ? nil : Self.formatCountdown(to: primary?.resetsAt, now: now)
+
+        let secondary = parsed.secondary
+        let secondaryExpired = (secondary?.resetsAt.map { $0 <= now } ?? false)
+        let secondaryRatio = secondary.map { secondaryExpired ? 0.0 : ($0.usedPercent / 100.0) }
+        let secondaryLabel = secondary.map { Self.formatWindowLabel(seconds: $0.windowSeconds) }
+        let secondaryReset = secondaryExpired ? nil : Self.formatCountdown(to: secondary?.resetsAt, now: now)
+
+        return AIProviderSnapshot(
+            id: providerID,
+            displayName: displayName,
+            iconSystemName: "terminal",
+            planBadge: parsed.planType?.capitalized,
+            windowUsedRatio: primaryRatio,
+            windowLabel: primaryLabel,
+            resetCountdownText: primaryReset,
+            secondaryWindowUsedRatio: secondaryRatio,
+            secondaryWindowLabel: secondaryLabel,
+            secondaryResetCountdownText: secondaryReset,
+            tokensToday: todayTokens,
+            costTodayUSD: todayCost,
+            statusNote: statusNote
+        )
+    }
+
+    private static func formatWindowLabel(seconds: TimeInterval) -> String {
+        let hours = Int(round(seconds / 3600))
+        if hours >= 24 && hours % 24 == 0 {
+            return "\(hours / 24)d window"
+        }
+        return "\(max(1, hours))h window"
+    }
+
+    private static func formatCountdown(to target: Date?, now: Date) -> String? {
+        guard let target else { return nil }
+        let remaining = target.timeIntervalSince(now)
+        guard remaining > 0 else { return nil }
+        let totalMinutes = Int(remaining / 60)
+        let days = totalMinutes / (24 * 60)
+        let hours = (totalMinutes % (24 * 60)) / 60
+        let mins = totalMinutes % 60
+        if days > 0 {
+            return "\(days)d \(hours)h"
+        } else if hours > 0 {
+            return "\(hours)h \(mins)m"
+        } else {
+            return "\(max(1, mins))m"
+        }
+    }
+}
+
+@MainActor
 public final class CursorUsageProvider: AIUsageProvider {
     public let providerID = "cursor"
     public let displayName = "Cursor"

@@ -40,4 +40,19 @@ struct AIUsageModuleTests {
         #expect(thirdRead.count == 1)
         #expect(thirdRead.first?.inputTokens == 30)
     }
+
+    @Test("CodexUsageProvider parses live wham/usage response and local rollout rate_limits")
+    func codexRateLimitsParsing() {
+        let whamJSON = Data(#"{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":29,"limit_window_seconds":18000,"reset_at":1797630554},"secondary_window":{"used_percent":7,"limit_window_seconds":604800,"reset_at":1798196409}}}"#.utf8)
+        let parsedLive = CodexUsageProvider.parseWhamUsageResponse(whamJSON)
+        #expect(parsedLive?.planType == "plus")
+        #expect(parsedLive?.primary?.usedPercent == 29)
+        #expect(parsedLive?.secondary?.usedPercent == 7)
+
+        let rolloutLine = #"{"timestamp":"2026-12-17T17:59:10.701Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"plan_type":"plus","primary":{"used_percent":4.0,"window_minutes":300,"resets_at":1797547541},"secondary":{"used_percent":93.0,"window_minutes":10080,"resets_at":1797678014}}}}"#
+        let parsedLocal = CodexUsageProvider.parseRolloutRateLimitsLine(rolloutLine)
+        #expect(parsedLocal?.planType == "plus")
+        #expect(parsedLocal?.primary?.usedPercent == 4.0)
+        #expect(parsedLocal?.secondary?.usedPercent == 93.0)
+    }
 }

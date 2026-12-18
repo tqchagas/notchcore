@@ -25,8 +25,28 @@ public enum JSONLUsageParser {
             )
         }
 
-        // Codex / OpenAI format: { "timestamp": "...", "model": "...", "usage": { "input_tokens": ..., "output_tokens": ... } }
-        // Or nested under payload.info.total_token_usage / last_token_usage
+        // Codex CLI rollout format: { "timestamp": "...", "type": "event_msg", "payload": { "type": "token_count", "info": { "last_token_usage": { ... } } } }
+        if json["type"] as? String == "event_msg",
+           let payload = json["payload"] as? [String: Any],
+           payload["type"] as? String == "token_count",
+           let info = payload["info"] as? [String: Any],
+           let lastUsage = info["last_token_usage"] as? [String: Any] {
+            let model = (info["model"] as? String) ?? (payload["model"] as? String) ?? "codex"
+            let input = lastUsage["input_tokens"] as? Int ?? 0
+            let cached = lastUsage["cached_input_tokens"] as? Int ?? 0
+            let cacheWrite = lastUsage["cache_write_input_tokens"] as? Int ?? 0
+            let output = lastUsage["output_tokens"] as? Int ?? 0
+            return TokenUsageRecord(
+                timestamp: timestamp,
+                model: model,
+                inputTokens: max(0, input - cached),
+                outputTokens: output,
+                cacheReadTokens: cached,
+                cacheWriteTokens: cacheWrite
+            )
+        }
+
+        // Generic Codex / OpenAI format: { "timestamp": "...", "model": "...", "usage": { "input_tokens": ..., "output_tokens": ... } }
         if let usage = json["usage"] as? [String: Any] {
             let model = (json["model"] as? String) ?? "codex"
             let cached = (usage["cached_input_tokens"] as? Int)

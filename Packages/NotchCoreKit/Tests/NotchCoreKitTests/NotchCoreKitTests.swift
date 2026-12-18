@@ -67,6 +67,12 @@ struct NotchCoreKitTests {
         #expect(codexRecord?.inputTokens == 200)
         #expect(codexRecord?.cacheReadTokens == 80)
 
+        let codexRolloutLine = #"{"timestamp":"2026-12-17T17:59:10.701Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":223165,"cached_input_tokens":222982,"cache_write_input_tokens":0,"output_tokens":55}}}}"#
+        let codexRolloutRecord = JSONLUsageParser.parseLine(codexRolloutLine)
+        #expect(codexRolloutRecord?.inputTokens == 183)
+        #expect(codexRolloutRecord?.cacheReadTokens == 222982)
+        #expect(codexRolloutRecord?.outputTokens == 55)
+
         #expect(JSONLUsageParser.parseLine("{broken json") == nil)
         #expect(JSONLUsageParser.parseLine(#"{"type":"ping"}"#) == nil)
     }
