@@ -89,6 +89,7 @@ public struct AgentSession: Identifiable, Equatable, Sendable {
 
 public enum AntigravityApprovalPolicy: String, CaseIterable, Identifiable, Sendable {
     case monitorOnly
+    case riskyCommands
     case shellCommands
     case writesAndCommands
 
@@ -96,21 +97,58 @@ public enum AntigravityApprovalPolicy: String, CaseIterable, Identifiable, Senda
     public var label: String {
         switch self {
         case .monitorOnly: return "Monitor Only"
-        case .shellCommands: return "Shell Commands"
-        case .writesAndCommands: return "Shell & File Edits"
+        case .riskyCommands: return "Risky Only"
+        case .shellCommands: return "All Shell"
+        case .writesAndCommands: return "Shell & Edits"
         }
     }
 
-    public func requiresApproval(toolName: String) -> Bool {
+    private static let riskyShellPatterns: [String] = [
+        "rm -rf",
+        "rm -fr",
+        "rm -r ",
+        "sudo ",
+        "git reset --hard",
+        "git push --force",
+        "git push -f",
+        "git clean -f",
+        "drop table",
+        "drop database",
+        "truncate table",
+        "chmod -r",
+        "chmod 777",
+        "chown -r",
+        "dd if=",
+        "mkfs",
+        "diskutil erase",
+        "| sh",
+        "| bash",
+        "| zsh",
+        "kill -9",
+        "killall -9"
+    ]
+
+    public func requiresApproval(toolName: String, detail: String = "") -> Bool {
         let lower = toolName.lowercased()
+        let isShell = lower == "run_command" || lower == "bash" || lower == "shell"
+        let isWrite = lower == "write_file" || lower == "edit_file" || lower == "replace_file_content"
         switch self {
         case .monitorOnly:
             return false
+        case .riskyCommands:
+            guard isShell else { return false }
+            let normalized = detail
+                .lowercased()
+                .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if normalized == "sudo" {
+                return true
+            }
+            return Self.riskyShellPatterns.contains { normalized.contains($0) }
         case .shellCommands:
-            return lower == "run_command" || lower == "bash" || lower == "shell"
+            return isShell
         case .writesAndCommands:
-            return lower == "run_command" || lower == "bash" || lower == "shell"
-                || lower == "write_file" || lower == "edit_file"
+            return isShell || isWrite
         }
     }
 }
@@ -194,9 +232,11 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     public private(set) var latestTurnCostUSD: Double = 0
     public private(set) var pendingApproval: PendingAgentApproval?
 
-    public var antigravityApprovalPolicy: AntigravityApprovalPolicy = .shellCommands {
+    private static let agyApprovalPolicyKey = "notchcore.agents.agyApprovalPolicyV2"
+
+    public var antigravityApprovalPolicy: AntigravityApprovalPolicy = .monitorOnly {
         didSet {
-            UserDefaults.standard.set(antigravityApprovalPolicy.rawValue, forKey: "notchcore.agents.agyApprovalPolicy")
+            userDefaults.set(antigravityApprovalPolicy.rawValue, forKey: Self.agyApprovalPolicyKey)
         }
     }
 
@@ -207,6 +247,7 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     }
 
     private let ipcBroker: LocalIPCBroker
+    private let userDefaults: UserDefaults
     private let pricingCatalog = ModelPricingCatalog.default
     private var listenTask: Task<Void, Never>?
     @ObservationIgnored private var activeTickerTask: Task<Void, Never>?
@@ -223,9 +264,10 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     @ObservationIgnored private var toastContinuation: AsyncStream<NotchToast>.Continuation?
     @ObservationIgnored public let toastStream: AsyncStream<NotchToast>
 
-    public init(ipcBroker: LocalIPCBroker) {
+    public init(ipcBroker: LocalIPCBroker, userDefaults: UserDefaults = .standard) {
         self.ipcBroker = ipcBroker
-        if let raw = UserDefaults.standard.string(forKey: "notchcore.agents.agyApprovalPolicy"),
+        self.userDefaults = userDefaults
+        if let raw = userDefaults.string(forKey: Self.agyApprovalPolicyKey),
            let policy = AntigravityApprovalPolicy(rawValue: raw) {
             self.antigravityApprovalPolicy = policy
         }
@@ -346,7 +388,7 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
             }
 
             if env.mode == .request, let cid = env.correlationId {
-                if antigravityApprovalPolicy.requiresApproval(toolName: toolName) {
+                if antigravityApprovalPolicy.requiresApproval(toolName: toolName, detail: detail) {
                     let approval = PendingAgentApproval(
                         id: cid,
                         source: "antigravity",
@@ -417,8 +459,8 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                 approval: nil
             )
         case "PreInvocation":
-            let title = projectName.isEmpty ? Self.providerLabel(env.source) : projectName
-            beginActiveActivity(source: env.source, title: title, icon: "sparkle", stalenessTimeout: 45)
+            let title = Self.collapsedActivityTitle(source: env.source, projectName: projectName)
+            beginActiveActivity(source: env.source, title: title, icon: Self.providerIcon(env.source), stalenessTimeout: 45)
             upsertSession(
                 id: conversationID,
                 source: env.source,
@@ -447,8 +489,8 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         case "PostToolUse":
             let failed = ((rawJSON?["error"] as? String)?.isEmpty == false)
             completeLatestStep(sessionID: conversationID, toolName: toolName, failed: failed)
-            let title = projectName.isEmpty ? Self.providerLabel(env.source) : projectName
-            beginActiveActivity(source: env.source, title: title, icon: "sparkle", stalenessTimeout: 18)
+            let title = Self.collapsedActivityTitle(source: env.source, projectName: projectName)
+            beginActiveActivity(source: env.source, title: title, icon: Self.providerIcon(env.source), stalenessTimeout: 18)
         case "Stop", "notify":
             clearActiveActivity()
             let reason = (rawJSON?["terminationReason"] as? String) ?? ""
@@ -875,6 +917,27 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         case "codex": return "Codex"
         default: return source.capitalized
         }
+    }
+
+    public static func compactProviderLabel(_ source: String) -> String {
+        switch source.lowercased() {
+        case "antigravity": return "AGY"
+        case "claude": return "Claude"
+        case "codex": return "Codex"
+        default: return source.capitalized
+        }
+    }
+
+    public static func collapsedActivityTitle(source: String, projectName: String) -> String {
+        let prefix = compactProviderLabel(source)
+        let trimmed = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty
+            || trimmed.caseInsensitiveCompare(source) == .orderedSame
+            || trimmed.caseInsensitiveCompare(providerLabel(source)) == .orderedSame
+            || trimmed.caseInsensitiveCompare(prefix) == .orderedSame {
+            return prefix
+        }
+        return "\(prefix) · \(trimmed)"
     }
 
     public static func providerIcon(_ source: String) -> String {

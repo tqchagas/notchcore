@@ -417,14 +417,7 @@ public struct NotchRootView: View {
                     if primary.priority == .media && primary.isAnimated {
                         AudioEqualizerBars(color: NotchTheme.green)
                     } else if primary.priority == .activeAgent && primary.isAnimated {
-                        if let subtitle = primary.subtitle {
-                            Text(subtitle)
-                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.78))
-                                .monospacedDigit()
-                                .lineLimit(1)
-                        }
-                        AgentPulseDots(color: NotchTheme.purple, secondary: NotchTheme.mint)
+                        AgentActivityBadge(elapsed: primary.subtitle)
                     } else if let subtitle = primary.subtitle {
                         Text(subtitle)
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
@@ -487,13 +480,7 @@ public struct NotchRootView: View {
                 if primary.priority == .media && primary.isAnimated {
                     AudioEqualizerBars(color: NotchTheme.green)
                 } else if primary.priority == .activeAgent && primary.isAnimated {
-                    if let sub = primary.subtitle {
-                        Text(sub)
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.78))
-                            .monospacedDigit()
-                    }
-                    AgentPulseDots(color: NotchTheme.purple, secondary: NotchTheme.mint)
+                    AgentActivityBadge(elapsed: primary.subtitle)
                 }
             } else {
                 Circle()
@@ -1042,28 +1029,54 @@ private struct NotchToastBannerView: View {
     }
 }
 
-private struct AgentPulseDots: View {
-    let color: Color
-    let secondary: Color
-    @State private var phase = false
+private struct AgentActivityBadge: View {
+    let elapsed: String?
 
     var body: some View {
-        HStack(spacing: 2.5) {
+        HStack(spacing: 5) {
+            AgentWaveBars(color: NotchTheme.purple, secondary: NotchTheme.mint)
+                .frame(width: 11, height: 11)
+            if let elapsed, !elapsed.isEmpty {
+                Text(elapsed)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 6.5)
+        .padding(.vertical, 2.5)
+        .background(NotchTheme.purple.opacity(0.22), in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(NotchTheme.purple.opacity(0.42), lineWidth: 0.5)
+        }
+        .fixedSize()
+    }
+}
+
+private struct AgentWaveBars: View {
+    let color: Color
+    let secondary: Color
+    @State private var animate = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 2) {
             ForEach(0..<3, id: \.self) { idx in
-                Circle()
+                Capsule()
                     .fill(idx == 1 ? secondary : color)
-                    .frame(width: 4, height: 4)
-                    .scaleEffect(phase ? (idx % 2 == 0 ? 1.15 : 0.65) : (idx % 2 == 0 ? 0.65 : 1.15))
-                    .opacity(phase ? (idx % 2 == 0 ? 1.0 : 0.45) : (idx % 2 == 0 ? 0.45 : 1.0))
+                    .frame(
+                        width: 2.2,
+                        height: animate ? [10.0, 5.0, 9.0][idx] : [4.0, 10.5, 4.5][idx]
+                    )
                     .animation(
-                        .easeInOut(duration: 0.55)
-                            .repeatForever(autoreverses: true)
-                            .delay(Double(idx) * 0.14),
-                        value: phase
+                        .easeInOut(duration: 0.48 + Double(idx) * 0.12)
+                            .repeatForever(autoreverses: true),
+                        value: animate
                     )
             }
         }
-        .onAppear { phase = true }
+        .frame(width: 11, height: 11)
+        .onAppear { animate = true }
     }
 }
 
