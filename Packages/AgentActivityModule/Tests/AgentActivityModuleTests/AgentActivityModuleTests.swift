@@ -111,4 +111,25 @@ struct AgentActivityModuleTests {
         #expect(module.sessions.first?.status == .waitingApproval)
         #expect(module.hasAttentionNeeded)
     }
+
+    @Test("friendlyToolDisplay produces concise human-readable actions for common tools")
+    @MainActor
+    func friendlyToolDisplayFormatting() {
+        let run = AgentActivityModule.friendlyToolDisplay(toolName: "run_command", detail: "swift test --package-path Packages/NotchShell")
+        #expect(run.title == "Run: swift test")
+        #expect(run.shortTool == "Run")
+        #expect(run.icon == "terminal.fill")
+
+        let edit = AgentActivityModule.friendlyToolDisplay(toolName: "edit_file", detail: "/Users/dev/NotchRootView.swift")
+        #expect(edit.title == "Edit NotchRootView.swift")
+        #expect(edit.icon == "pencil.line")
+
+        let read = AgentActivityModule.friendlyToolDisplay(toolName: "read_file", detail: "/Users/dev/SettingsStore.swift")
+        #expect(read.title == "Read SettingsStore.swift")
+        #expect(read.icon == "doc.text")
+
+        let search = AgentActivityModule.friendlyToolDisplay(toolName: "search_web", detail: "macOS notch")
+        #expect(search.title == "Searching web")
+        #expect(search.icon == "globe")
+    }
 }

@@ -54,7 +54,7 @@ public enum HookConfigInstaller {
         }
 
         root["hooks"] = hooks
-        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         try out.write(to: settingsURL, options: .atomic)
     }
 
@@ -82,7 +82,7 @@ public enum HookConfigInstaller {
             root["hooks"] = hooks
         }
 
-        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         try out.write(to: settingsURL, options: .atomic)
     }
 
@@ -196,7 +196,7 @@ public enum HookConfigInstaller {
         ]
 
         root[antigravityHookKey] = notchCoreHook
-        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         try out.write(to: hooksURL, options: .atomic)
     }
 
@@ -205,7 +205,7 @@ public enum HookConfigInstaller {
         let data = try Data(contentsOf: hooksURL)
         guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         root.removeValue(forKey: antigravityHookKey)
-        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         try out.write(to: hooksURL, options: .atomic)
     }
 
