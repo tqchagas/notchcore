@@ -37,10 +37,11 @@ public final class SystemHUDModule: InteractiveOverlayProvider, SettingsSectionP
 
     @ObservationIgnored private var overlayContinuation: AsyncStream<OverlayRequest?>.Continuation?
     @ObservationIgnored public let overlayStream: AsyncStream<OverlayRequest?>
-    @ObservationIgnored private var dismissTask: Task<Void, Never>?
-    @ObservationIgnored private var pollTask: Task<Void, Never>?
-    @ObservationIgnored private var eventTap: CFMachPort?
-    @ObservationIgnored private var runLoopSource: CFRunLoopSource?
+    @ObservationIgnored private nonisolated(unsafe) var dismissTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var pollTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var eventTap: CFMachPort?
+    @ObservationIgnored private nonisolated(unsafe) var runLoopSource: CFRunLoopSource?
+    @ObservationIgnored private nonisolated(unsafe) var cachedDeviceSupportsVolumeControl: Bool = true
 
     public init() {
         let ov = AsyncStream.makeStream(of: OverlayRequest?.self)
@@ -51,28 +52,51 @@ public final class SystemHUDModule: InteractiveOverlayProvider, SettingsSectionP
         }
     }
 
+    deinit {
+        pollTask?.cancel()
+        dismissTask?.cancel()
+        if let tap = eventTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            if let source = runLoopSource {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            }
+            CFMachPortInvalidate(tap)
+        }
+    }
+
     public func start() async {
         guard state != .running else { return }
         state = .running
 
-        let initial = readDefaultOutputState()
+        let initial = await Task.detached(priority: .utility) {
+            Self.readDefaultOutputStateOffMain(fallbackVolume: 0.5, fallbackMuted: false, fallbackName: "")
+        }.value
         volumeScalar = initial.volume
         isMuted = initial.muted
         outputDeviceName = initial.deviceName
+        cachedDeviceSupportsVolumeControl = initial.canControlVolume
 
         if replaceSystemVolumeHUD {
             installMediaKeyTap()
         }
 
-        // Passive fallback for volume changes triggered outside hardware keys (e.g. Control Center / AirPods stem)
+        // Passive fallback for volume changes triggered outside hardware keys (off main thread to avoid CoreAudio stalls).
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(200))
+                let intervalMs = (self?.isInterceptingSystemHUD == true) ? 700 : 400
+                try? await Task.sleep(for: .milliseconds(intervalMs))
                 guard !Task.isCancelled, let self else { break }
                 if self.replaceSystemVolumeHUD && !self.isInterceptingSystemHUD && AXIsProcessTrusted() {
                     self.installMediaKeyTap()
                 }
-                let current = self.readDefaultOutputState()
+                let fallbackVol = self.volumeScalar
+                let fallbackMuted = self.isMuted
+                let fallbackName = self.outputDeviceName
+                let current = await Task.detached(priority: .utility) {
+                    Self.readDefaultOutputStateOffMain(fallbackVolume: fallbackVol, fallbackMuted: fallbackMuted, fallbackName: fallbackName)
+                }.value
+                guard !Task.isCancelled else { break }
+                self.cachedDeviceSupportsVolumeControl = current.canControlVolume
                 if abs(current.volume - self.volumeScalar) > 0.008 || current.muted != self.isMuted {
                     self.volumeScalar = current.volume
                     self.isMuted = current.muted
@@ -147,6 +171,12 @@ public final class SystemHUDModule: InteractiveOverlayProvider, SettingsSectionP
                     return Unmanaged.passUnretained(cgEvent)
                 }
 
+                let module = Unmanaged<SystemHUDModule>.fromOpaque(userInfo).takeUnretainedValue()
+                // Pass through unmodified if the active output device (e.g., HDMI/USB DAC) does not support software volume control.
+                guard module.cachedDeviceSupportsVolumeControl else {
+                    return Unmanaged.passUnretained(cgEvent)
+                }
+
                 // Swallow both keyDown and keyUp so macOS never shows the stock HUD
                 if keyPressed {
                     // Ignore key repeats for mute toggle
@@ -154,7 +184,6 @@ public final class SystemHUDModule: InteractiveOverlayProvider, SettingsSectionP
                         return nil
                     }
                     let fineStep = cgEvent.flags.contains(.maskAlternate) && cgEvent.flags.contains(.maskShift)
-                    let module = Unmanaged<SystemHUDModule>.fromOpaque(userInfo).takeUnretainedValue()
                     Task { @MainActor in
                         module.handleInterceptedVolumeKey(keyCode: keyCode, fineStep: fineStep)
                     }
@@ -190,7 +219,10 @@ public final class SystemHUDModule: InteractiveOverlayProvider, SettingsSectionP
     }
 
     private func handleInterceptedVolumeKey(keyCode: Int, fineStep: Bool) {
-        let current = readDefaultOutputState()
+        let current = Self.readDefaultOutputStateOffMain(fallbackVolume: volumeScalar, fallbackMuted: isMuted, fallbackName: outputDeviceName)
+        cachedDeviceSupportsVolumeControl = current.canControlVolume
+        guard current.canControlVolume else { return }
+
         let step: Float = fineStep ? (1.0 / 64.0) : (1.0 / 16.0)
         var newVol = current.volume
         var newMuted = current.muted
@@ -199,14 +231,14 @@ public final class SystemHUDModule: InteractiveOverlayProvider, SettingsSectionP
         case 0: // Volume Up
             newVol = min(1.0, current.volume + step)
             newMuted = false
-            setDefaultOutputVolume(newVol, muted: false)
+            guard Self.setDefaultOutputVolumeOffMain(newVol, muted: false) else { return }
         case 1: // Volume Down
             newVol = max(0.0, current.volume - step)
             newMuted = newVol <= 0.001
-            setDefaultOutputVolume(newVol, muted: newMuted)
+            guard Self.setDefaultOutputVolumeOffMain(newVol, muted: newMuted) else { return }
         case 7: // Mute toggle
             newMuted = !current.muted
-            setDefaultOutputVolume(current.volume, muted: newMuted)
+            guard Self.setDefaultOutputVolumeOffMain(current.volume, muted: newMuted) else { return }
         default:
             return
         }
@@ -246,7 +278,7 @@ public final class SystemHUDModule: InteractiveOverlayProvider, SettingsSectionP
         }
     }
 
-    private func defaultOutputDeviceID() -> AudioDeviceID {
+    private nonisolated static func defaultOutputDeviceIDOffMain() -> AudioDeviceID {
         var deviceID = AudioDeviceID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var addr = AudioObjectPropertyAddress(
@@ -258,21 +290,43 @@ public final class SystemHUDModule: InteractiveOverlayProvider, SettingsSectionP
         return status == noErr ? deviceID : AudioDeviceID(kAudioObjectUnknown)
     }
 
-    private func readDefaultOutputState() -> (volume: Float, muted: Bool, deviceName: String) {
-        let deviceID = defaultOutputDeviceID()
+    private nonisolated static func readDefaultOutputStateOffMain(
+        fallbackVolume: Float,
+        fallbackMuted: Bool,
+        fallbackName: String
+    ) -> (volume: Float, muted: Bool, deviceName: String, canControlVolume: Bool) {
+        let deviceID = defaultOutputDeviceIDOffMain()
         guard deviceID != kAudioObjectUnknown else {
-            return (volumeScalar, isMuted, outputDeviceName)
+            return (fallbackVolume, fallbackMuted, fallbackName, false)
         }
 
-        var volume: Float32 = volumeScalar
+        var volume: Float32 = fallbackVolume
         var volSize = UInt32(MemoryLayout<Float32>.size)
         var volAddr = AudioObjectPropertyAddress(
             mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
             mScope: kAudioDevicePropertyScopeOutput,
             mElement: kAudioObjectPropertyElementMain
         )
+        var canSetVolume = false
         if AudioObjectHasProperty(deviceID, &volAddr) {
+            var settable: DarwinBoolean = false
+            if AudioObjectIsPropertySettable(deviceID, &volAddr, &settable) == noErr && settable.boolValue {
+                canSetVolume = true
+            }
             _ = AudioObjectGetPropertyData(deviceID, &volAddr, 0, nil, &volSize, &volume)
+        } else {
+            var ch1Addr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: 1
+            )
+            if AudioObjectHasProperty(deviceID, &ch1Addr) {
+                var settable: DarwinBoolean = false
+                if AudioObjectIsPropertySettable(deviceID, &ch1Addr, &settable) == noErr && settable.boolValue {
+                    canSetVolume = true
+                }
+                _ = AudioObjectGetPropertyData(deviceID, &ch1Addr, 0, nil, &volSize, &volume)
+            }
         }
 
         var mutedInt: UInt32 = 0
@@ -299,12 +353,12 @@ public final class SystemHUDModule: InteractiveOverlayProvider, SettingsSectionP
             name = resolved
         }
 
-        return (min(1, max(0, volume)), mutedInt != 0, name)
+        return (min(1, max(0, volume)), mutedInt != 0, name, canSetVolume)
     }
 
-    private func setDefaultOutputVolume(_ volume: Float, muted: Bool) {
-        let deviceID = defaultOutputDeviceID()
-        guard deviceID != kAudioObjectUnknown else { return }
+    private nonisolated static func setDefaultOutputVolumeOffMain(_ volume: Float, muted: Bool) -> Bool {
+        let deviceID = defaultOutputDeviceIDOffMain()
+        guard deviceID != kAudioObjectUnknown else { return false }
 
         var vol = Float32(min(1, max(0, volume)))
         let volSize = UInt32(MemoryLayout<Float32>.size)
@@ -313,8 +367,29 @@ public final class SystemHUDModule: InteractiveOverlayProvider, SettingsSectionP
             mScope: kAudioDevicePropertyScopeOutput,
             mElement: kAudioObjectPropertyElementMain
         )
+        var applied = false
         if AudioObjectHasProperty(deviceID, &volAddr) {
-            _ = AudioObjectSetPropertyData(deviceID, &volAddr, 0, nil, volSize, &vol)
+            var settable: DarwinBoolean = false
+            if AudioObjectIsPropertySettable(deviceID, &volAddr, &settable) == noErr, settable.boolValue,
+               AudioObjectSetPropertyData(deviceID, &volAddr, 0, nil, volSize, &vol) == noErr {
+                applied = true
+            }
+        }
+        if !applied {
+            for ch: UInt32 in [1, 2] {
+                var chAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioDevicePropertyVolumeScalar,
+                    mScope: kAudioDevicePropertyScopeOutput,
+                    mElement: ch
+                )
+                var settable: DarwinBoolean = false
+                if AudioObjectHasProperty(deviceID, &chAddr),
+                   AudioObjectIsPropertySettable(deviceID, &chAddr, &settable) == noErr,
+                   settable.boolValue,
+                   AudioObjectSetPropertyData(deviceID, &chAddr, 0, nil, volSize, &vol) == noErr {
+                    applied = true
+                }
+            }
         }
 
         var muteVal: UInt32 = muted ? 1 : 0
@@ -325,8 +400,14 @@ public final class SystemHUDModule: InteractiveOverlayProvider, SettingsSectionP
             mElement: kAudioObjectPropertyElementMain
         )
         if AudioObjectHasProperty(deviceID, &muteAddr) {
-            _ = AudioObjectSetPropertyData(deviceID, &muteAddr, 0, nil, muteSize, &muteVal)
+            var settable: DarwinBoolean = false
+            if AudioObjectIsPropertySettable(deviceID, &muteAddr, &settable) == noErr,
+               settable.boolValue,
+               AudioObjectSetPropertyData(deviceID, &muteAddr, 0, nil, muteSize, &muteVal) == noErr {
+                applied = true
+            }
         }
+        return applied
     }
 
     public func makeSettingsView() -> AnyView {

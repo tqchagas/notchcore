@@ -1,5 +1,7 @@
 import AppKit
+import ApplicationServices
 import Foundation
+import ImageIO
 import NotchCoreKit
 import SwiftUI
 import Vision
@@ -23,14 +25,33 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
 
     public var searchQuery: String = "" {
         didSet {
-            Task { await reloadEntries() }
+            searchTask?.cancel()
+            let delayMs: UInt64 = searchQuery.isEmpty ? 0 : 120
+            searchTask = Task { [weak self] in
+                if delayMs > 0 {
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                }
+                guard !Task.isCancelled else { return }
+                await self?.reloadEntries()
+            }
         }
     }
     public private(set) var entries: [ClipboardEntry] = []
-    public var autoPasteEnabled: Bool = false
+    public private(set) var allRecentEntries: [ClipboardEntry] = []
+    public var autoPasteEnabled: Bool = false {
+        didSet {
+            UserDefaults.standard.set(autoPasteEnabled, forKey: "notchcore.clipboard.autoPasteEnabled")
+        }
+    }
+    public var fetchPageTitlesEnabled: Bool = false {
+        didSet {
+            UserDefaults.standard.set(fetchPageTitlesEnabled, forKey: "notchcore.clipboard.fetchPageTitles")
+        }
+    }
 
     @ObservationIgnored private let store: ClipboardStore
-    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var pollTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var searchTask: Task<Void, Never>?
     @ObservationIgnored private var lastChangeCount: Int = NSPasteboard.general.changeCount
     @ObservationIgnored private let internalTagType = NSPasteboard.PasteboardType("com.notchcore.internal-paste")
 
@@ -47,9 +68,16 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
 
     public init(dbURL: URL = AppBranding.appSupportDirectory.appendingPathComponent("clipboard.sqlite")) {
         self.store = ClipboardStore(dbURL: dbURL)
+        self.autoPasteEnabled = UserDefaults.standard.bool(forKey: "notchcore.clipboard.autoPasteEnabled")
+        self.fetchPageTitlesEnabled = UserDefaults.standard.bool(forKey: "notchcore.clipboard.fetchPageTitles")
         let t = AsyncStream.makeStream(of: NotchToast.self)
         self.toastStream = t.stream
         self.toastContinuation = t.continuation
+    }
+
+    deinit {
+        pollTask?.cancel()
+        searchTask?.cancel()
     }
 
     nonisolated public static func shouldIgnorePasteboardTypes(_ typeRawValues: [String]) -> Bool {
@@ -80,12 +108,20 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
     public func stop() async {
         pollTask?.cancel()
         pollTask = nil
+        searchTask?.cancel()
+        searchTask = nil
         await store.close()
         state = .stopped
     }
 
     public func reloadEntries() async {
-        entries = await store.search(query: searchQuery)
+        let recent = await store.search(query: "", limit: 100)
+        allRecentEntries = recent
+        if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            entries = recent
+        } else {
+            entries = await store.search(query: searchQuery)
+        }
     }
 
     public func togglePin(_ entry: ClipboardEntry) async {
@@ -96,6 +132,14 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
     public func clearUnpinned() async {
         try? await store.clearUnpinned()
         await reloadEntries()
+    }
+
+    public func copyRawText(_ text: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        pb.setData(Data([1]), forType: internalTagType)
+        lastChangeCount = pb.changeCount
     }
 
     public func copyEntry(_ entry: ClipboardEntry) {
@@ -111,7 +155,7 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
         pb.setData(Data([1]), forType: internalTagType)
         lastChangeCount = pb.changeCount
 
-        if autoPasteEnabled {
+        if autoPasteEnabled && AXIsProcessTrusted() {
             onRequestCollapseAndRestoreApp?()
             Task {
                 try? await Task.sleep(for: .milliseconds(60))
@@ -136,10 +180,12 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
             try? await store.insert(entry)
             await reloadEntries()
 
-            let actions = SmartActionDetector.detect(in: text)
-            for action in actions {
-                if case .url(let url) = action {
-                    fetchPageTitle(url: url, entryID: entry.id)
+            if fetchPageTitlesEnabled {
+                let actions = SmartActionDetector.detect(in: text)
+                for action in actions {
+                    if case .url(let url) = action {
+                        fetchPageTitle(url: url, entryID: entry.id)
+                    }
                 }
             }
 
@@ -153,17 +199,31 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
                 targetTabID: tabID,
                 duration: 2.6
             ))
-        } else if let imgData = pb.data(forType: .png) ?? pb.data(forType: .tiff),
-                  let image = NSImage(data: imgData),
-                  let tiff = image.tiffRepresentation,
-                  let rep = NSBitmapImageRep(data: tiff),
-                  let png = rep.representation(using: .png, properties: [:]) {
-            let mediaDir = AppBranding.appSupportDirectory.appendingPathComponent("ClipboardMedia", isDirectory: true)
-            try? FileManager.default.createDirectory(at: mediaDir, withIntermediateDirectories: true)
+        } else if let rawImgData = pb.data(forType: .png) ?? pb.data(forType: .tiff) {
+            let isPNG = pb.data(forType: .png) != nil
             let id = UUID().uuidString
+            let mediaDir = AppBranding.appSupportDirectory.appendingPathComponent("ClipboardMedia", isDirectory: true)
             let fileURL = mediaDir.appendingPathComponent("\(id).png")
-            try? png.write(to: fileURL)
 
+            // Offload heavy TIFF->PNG transcoding and disk write from MainActor
+            let pngData: Data? = await Task.detached(priority: .utility) { () -> Data? in
+                let finalPNG: Data?
+                if isPNG {
+                    finalPNG = rawImgData
+                } else if let image = NSImage(data: rawImgData),
+                          let tiff = image.tiffRepresentation,
+                          let rep = NSBitmapImageRep(data: tiff) {
+                    finalPNG = rep.representation(using: .png, properties: [:])
+                } else {
+                    finalPNG = nil
+                }
+                guard let finalPNG else { return nil }
+                try? FileManager.default.createDirectory(at: mediaDir, withIntermediateDirectories: true)
+                try? finalPNG.write(to: fileURL, options: .atomic)
+                return finalPNG
+            }.value
+
+            guard let pngData else { return }
             let entry = ClipboardEntry(id: id, kind: .image, plainText: "[Image]", imagePath: fileURL.path)
             try? await store.insert(entry)
             await reloadEntries()
@@ -175,17 +235,54 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
                 targetTabID: tabID,
                 duration: 2.6
             ))
-            runOCROnImage(pngData: png, entryID: id)
+            runOCROnImage(pngData: pngData, entryID: id)
         }
     }
 
     private func fetchPageTitle(url: URL, entryID: String) {
+        // Avoid SSRF and consuming one-time login/reset tokens: skip local/private hosts and URLs with queries or credentials.
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              url.query == nil, url.user == nil,
+              let host = url.host?.lowercased(),
+              host != "localhost",
+              !host.hasSuffix(".local"),
+              !host.hasPrefix("127."),
+              !host.hasPrefix("10."),
+              !host.hasPrefix("192.168."),
+              !host.hasPrefix("169.254.") else {
+            return
+        }
+
         let storeRef = store
         Task.detached(priority: .utility) { [weak self] in
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 3.0
+            config.httpShouldSetCookies = false
+            config.httpCookieAcceptPolicy = .never
+            let session = URLSession(configuration: config)
+            defer { session.finishTasksAndInvalidate() }
+
             var req = URLRequest(url: url)
             req.timeoutInterval = 3.0
-            guard let (data, _) = try? await URLSession.shared.data(for: req) else { return }
-            let prefixData = data.prefix(32_768)
+            guard let (bytes, response) = try? await session.bytes(for: req),
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased(),
+                  contentType.contains("text/html") else {
+                return
+            }
+
+            var prefixData = Data()
+            prefixData.reserveCapacity(32_768)
+            do {
+                for try await byte in bytes {
+                    prefixData.append(byte)
+                    if prefixData.count >= 32_768 { break }
+                }
+            } catch {
+                return
+            }
+
             guard let html = String(data: prefixData, encoding: .utf8) ?? String(data: prefixData, encoding: .isoLatin1),
                   let titleRange = html.range(of: "<title[^>]*>(.*?)</title>", options: [.regularExpression, .caseInsensitive]) else {
                 return
@@ -202,7 +299,7 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
 
     private func runOCROnImage(pngData: Data, entryID: String) {
         let storeRef = store
-        Task.detached(priority: .utility) {
+        Task.detached(priority: .utility) { [weak self] in
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
@@ -213,6 +310,7 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
                 .joined(separator: "\n")
             guard !text.isEmpty else { return }
             try? await storeRef.updateOCRText(text, for: entryID)
+            await self?.reloadEntries()
         }
     }
 
@@ -380,7 +478,9 @@ private struct ClipboardTabView: View {
                 ScrollView {
                     LazyVStack(spacing: 8) {
                         ForEach(filteredEntries) { entry in
-                            ClipboardRowView(entry: entry) {
+                            ClipboardRowView(entry: entry, onCopyText: { text in
+                                module.copyRawText(text)
+                            }) {
                                 module.copyEntry(entry)
                             } onTogglePin: {
                                 Task { await module.togglePin(entry) }
@@ -410,12 +510,57 @@ private struct ClipboardTabView: View {
     }
 }
 
+private final class ClipboardThumbnailCache: @unchecked Sendable {
+    static let shared = ClipboardThumbnailCache()
+    private let cache = NSCache<NSString, NSImage>()
+    private let dimsLock = NSLock()
+    private var dimsByPath: [String: String] = [:]
+
+    init() {
+        cache.countLimit = 80
+    }
+
+    func cached(for path: String) -> (NSImage, String)? {
+        guard let img = cache.object(forKey: path as NSString) else { return nil }
+        dimsLock.lock()
+        let dims = dimsByPath[path] ?? "Image"
+        dimsLock.unlock()
+        return (img, dims)
+    }
+
+    func load(path: String, maxPixelSize: CGFloat = 340) -> (NSImage, String)? {
+        if let existing = cached(for: path) { return existing }
+        let url = URL(fileURLWithPath: path)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        var dims = "Image"
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let w = props[kCGImagePropertyPixelWidth] as? Int,
+           let h = props[kCGImagePropertyPixelHeight] as? Int {
+            dims = "\(w) × \(h)"
+        }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) else { return nil }
+        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        cache.setObject(img, forKey: path as NSString)
+        dimsLock.lock()
+        dimsByPath[path] = dims
+        dimsLock.unlock()
+        return (img, dims)
+    }
+}
+
 private struct ClipboardCarouselCardView: View {
     @Environment(\.notchAppearance) private var appearance
     let entry: ClipboardEntry
     let onCopy: () -> Void
     let onTogglePin: () -> Void
     @State private var isHovering = false
+    @State private var thumbnail: NSImage?
+    @State private var dimsText: String = "Image"
 
     private static func relativeAge(from date: Date) -> String {
         let secs = max(0, Int(Date().timeIntervalSince(date)))
@@ -470,15 +615,21 @@ private struct ClipboardCarouselCardView: View {
             }
 
             // Card Body: Rich Preview
-            if entry.kind == .image, let path = entry.imagePath, let img = NSImage(contentsOfFile: path) {
+            if entry.kind == .image, entry.imagePath != nil {
                 VStack(alignment: .leading, spacing: 6) {
-                    Image(nsImage: img)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(height: 92)
-                        .frame(maxWidth: .infinity)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    Text("\(Int(img.size.width)) × \(Int(img.size.height))")
+                    Group {
+                        if let img = thumbnail {
+                            Image(nsImage: img)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Color.white.opacity(0.08)
+                        }
+                    }
+                    .frame(height: 92)
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    Text(dimsText)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(NotchTheme.textSecondary)
                 }
@@ -557,14 +708,30 @@ private struct ClipboardCarouselCardView: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: onCopy)
         .onHover { isHovering = $0 }
+        .task(id: entry.imagePath) {
+            guard entry.kind == .image, let path = entry.imagePath else { return }
+            if let cached = ClipboardThumbnailCache.shared.cached(for: path) {
+                thumbnail = cached.0
+                dimsText = cached.1
+                return
+            }
+            if let loaded = await Task.detached(priority: .utility, operation: {
+                ClipboardThumbnailCache.shared.load(path: path)
+            }).value {
+                thumbnail = loaded.0
+                dimsText = loaded.1
+            }
+        }
     }
 }
 
 private struct ClipboardRowView: View {
     @Environment(\.notchAppearance) private var appearance
     let entry: ClipboardEntry
+    let onCopyText: (String) -> Void
     let onCopy: () -> Void
     let onTogglePin: () -> Void
+    @State private var thumbnail: NSImage?
 
     var body: some View {
         let actions = entry.kind == .text ? SmartActionDetector.detect(in: entry.plainText) : []
@@ -574,12 +741,18 @@ private struct ClipboardRowView: View {
         }.first
 
         HStack(alignment: .top, spacing: 10) {
-            if entry.kind == .image, let path = entry.imagePath, let img = NSImage(contentsOfFile: path) {
-                Image(nsImage: img)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 40, height: 40)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            if entry.kind == .image, entry.imagePath != nil {
+                Group {
+                    if let img = thumbnail {
+                        Image(nsImage: img)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Color.white.opacity(0.08)
+                    }
+                }
+                .frame(width: 40, height: 40)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
             } else if let hex = hexSwatch, let swatchColor = Color(hexString: hex) {
                 RoundedRectangle(cornerRadius: 8)
                     .fill(swatchColor)
@@ -615,8 +788,7 @@ private struct ClipboardRowView: View {
                                         NSWorkspace.shared.open(u)
                                     }
                                 case .colorHex(let hex):
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(hex, forType: .string)
+                                    onCopyText(hex)
                                 case .longText:
                                     onCopy()
                                 }
@@ -647,6 +819,18 @@ private struct ClipboardRowView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: onCopy)
+        .task(id: entry.imagePath) {
+            guard entry.kind == .image, let path = entry.imagePath else { return }
+            if let cached = ClipboardThumbnailCache.shared.cached(for: path) {
+                thumbnail = cached.0
+                return
+            }
+            if let loaded = await Task.detached(priority: .utility, operation: {
+                ClipboardThumbnailCache.shared.load(path: path, maxPixelSize: 120)
+            }).value {
+                thumbnail = loaded.0
+            }
+        }
     }
 }
 
@@ -680,6 +864,11 @@ private struct ClipboardSettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             NotchCardHeader("Clipboard History", icon: "doc.on.clipboard", tint: NotchTheme.purple)
             Toggle("Auto-Paste on Click (requires Accessibility)", isOn: $module.autoPasteEnabled)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.system(size: 12))
+                .foregroundStyle(NotchTheme.textPrimary)
+            Toggle("Fetch Web Page Titles for Copied Links", isOn: $module.fetchPageTitlesEnabled)
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .font(.system(size: 12))

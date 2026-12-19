@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SQLite3
 
@@ -39,10 +40,16 @@ public struct ClipboardEntry: Identifiable, Equatable, Sendable {
 
 public actor ClipboardStore {
     private let dbURL: URL
-    private var db: OpaquePointer?
+    private nonisolated(unsafe) var db: OpaquePointer?
 
     public init(dbURL: URL) {
         self.dbURL = dbURL
+    }
+
+    deinit {
+        if let db {
+            sqlite3_close(db)
+        }
     }
 
     public func open() throws {
@@ -50,8 +57,10 @@ public actor ClipboardStore {
         try FileManager.default.createDirectory(at: dbURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         var handle: OpaquePointer?
         guard sqlite3_open(dbURL.path, &handle) == SQLITE_OK, let handle else {
+            if let handle { sqlite3_close(handle) }
             throw NSError(domain: "ClipboardStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to open SQLite DB"])
         }
+        chmod(dbURL.path, 0o600)
         self.db = handle
         try execute("""
         CREATE TABLE IF NOT EXISTS items (
@@ -146,10 +155,29 @@ public actor ClipboardStore {
     }
 
     public func clearUnpinned() throws {
+        guard let db else { return }
+        var orphanPaths: [String] = []
+        let sel = "SELECT image_path FROM items WHERE is_pinned = 0 AND image_path IS NOT NULL;"
+        var selStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sel, -1, &selStmt, nil) == SQLITE_OK, let selStmt {
+            while sqlite3_step(selStmt) == SQLITE_ROW {
+                if let p = columnText(selStmt, 0), !p.isEmpty {
+                    orphanPaths.append(p)
+                }
+            }
+            sqlite3_finalize(selStmt)
+        }
+
         try execute("""
+        BEGIN IMMEDIATE;
         DELETE FROM items_fts WHERE id IN (SELECT id FROM items WHERE is_pinned = 0);
         DELETE FROM items WHERE is_pinned = 0;
+        COMMIT;
         """)
+
+        for path in orphanPaths {
+            try? FileManager.default.removeItem(atPath: path)
+        }
     }
 
     public func search(query: String, limit: Int = 100) -> [ClipboardEntry] {
@@ -189,20 +217,60 @@ public actor ClipboardStore {
 
     private func pruneUnpinned(keeping limit: Int) throws {
         guard let db else { return }
-        let sql = """
-        DELETE FROM items_fts WHERE id IN (
-            SELECT id FROM items WHERE is_pinned = 0 ORDER BY created_at DESC LIMIT -1 OFFSET ?
-        );
-        DELETE FROM items WHERE id IN (
+        let safeLimit = Int32(max(0, limit))
+
+        var orphanPaths: [String] = []
+        let selectPathsSQL = """
+        SELECT image_path FROM items
+        WHERE image_path IS NOT NULL AND id IN (
             SELECT id FROM items WHERE is_pinned = 0 ORDER BY created_at DESC LIMIT -1 OFFSET ?
         );
         """
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int(stmt, 1, Int32(max(0, limit)))
-        sqlite3_bind_int(stmt, 2, Int32(max(0, limit)))
-        sqlite3_step(stmt)
+        var selStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, selectPathsSQL, -1, &selStmt, nil) == SQLITE_OK, let selStmt {
+            sqlite3_bind_int(selStmt, 1, safeLimit)
+            while sqlite3_step(selStmt) == SQLITE_ROW {
+                if let p = columnText(selStmt, 0), !p.isEmpty {
+                    orphanPaths.append(p)
+                }
+            }
+            sqlite3_finalize(selStmt)
+        }
+
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            let deleteFTSSQL = """
+            DELETE FROM items_fts WHERE id IN (
+                SELECT id FROM items WHERE is_pinned = 0 ORDER BY created_at DESC LIMIT -1 OFFSET ?
+            );
+            """
+            var ftsStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, deleteFTSSQL, -1, &ftsStmt, nil) == SQLITE_OK, let ftsStmt {
+                sqlite3_bind_int(ftsStmt, 1, safeLimit)
+                sqlite3_step(ftsStmt)
+                sqlite3_finalize(ftsStmt)
+            }
+
+            let deleteItemsSQL = """
+            DELETE FROM items WHERE id IN (
+                SELECT id FROM items WHERE is_pinned = 0 ORDER BY created_at DESC LIMIT -1 OFFSET ?
+            );
+            """
+            var itemsStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, deleteItemsSQL, -1, &itemsStmt, nil) == SQLITE_OK, let itemsStmt {
+                sqlite3_bind_int(itemsStmt, 1, safeLimit)
+                sqlite3_step(itemsStmt)
+                sqlite3_finalize(itemsStmt)
+            }
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
+
+        for path in orphanPaths {
+            try? FileManager.default.removeItem(atPath: path)
+        }
     }
 
     private func upsertFTS(_ entry: ClipboardEntry) throws {

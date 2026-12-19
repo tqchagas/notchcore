@@ -31,8 +31,16 @@ public final class LocalJSONLUsageProvider: AIUsageProvider {
     }
 
     public func refresh(now: Date = Date()) async -> AIProviderSnapshot {
-        scanDirectory()
         let cutoff7d = now.addingTimeInterval(-7 * 24 * 3600)
+        let dir = rootDirectory
+        let tailer = self.tailer
+        let (newRecords, dirExists) = await Task.detached(priority: .utility) {
+            Self.scanDirectoryOffMain(rootDirectory: dir, tailer: tailer, modifiedSince: cutoff7d)
+        }.value
+
+        if !newRecords.isEmpty {
+            records.append(contentsOf: newRecords)
+        }
         records.removeAll { $0.timestamp < cutoff7d }
 
         let windowCutoff = now.addingTimeInterval(-windowHours * 3600)
@@ -73,7 +81,7 @@ public final class LocalJSONLUsageProvider: AIUsageProvider {
             resetCountdownText: resetText,
             tokensToday: todayTokens,
             costTodayUSD: todayCost,
-            statusNote: FileManager.default.fileExists(atPath: rootDirectory.path) ? nil : "No local logs found"
+            statusNote: dirExists ? nil : "No local logs found"
         )
     }
 
@@ -100,23 +108,34 @@ public final class LocalJSONLUsageProvider: AIUsageProvider {
         }
     }
 
-    private func scanDirectory() {
+    private nonisolated static func scanDirectoryOffMain(
+        rootDirectory: URL,
+        tailer: IncrementalJSONLTailer,
+        modifiedSince cutoff: Date
+    ) -> ([TokenUsageRecord], Bool) {
         guard FileManager.default.fileExists(atPath: rootDirectory.path),
               let enumerator = FileManager.default.enumerator(
                 at: rootDirectory,
-                includingPropertiesForKeys: [.isRegularFileKey],
+                includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
                 options: [.skipsHiddenFiles]
               ) else {
-            return
+            return ([], false)
         }
 
+        var collected: [TokenUsageRecord] = []
         for case let fileURL as URL in enumerator {
             guard fileURL.pathExtension == "jsonl" else { continue }
+            if let mtime = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+               mtime < cutoff {
+                continue
+            }
             let newRecords = tailer.readNewRecords(from: fileURL)
             if !newRecords.isEmpty {
-                records.append(contentsOf: newRecords)
+                collected.append(contentsOf: newRecords)
             }
         }
+        tailer.pruneMissingFiles()
+        return (collected, true)
     }
 }
 
@@ -158,8 +177,16 @@ public final class CodexUsageProvider: AIUsageProvider {
     }
 
     public func refresh(now: Date = Date()) async -> AIProviderSnapshot {
-        scanSessionsDirectory()
         let cutoff7d = now.addingTimeInterval(-7 * 24 * 3600)
+        let dir = sessionsDir
+        let tailer = self.tailer
+        let newRecords = await Task.detached(priority: .utility) {
+            Self.scanSessionsOffMain(sessionsDir: dir, tailer: tailer, modifiedSince: cutoff7d)
+        }.value
+
+        if !newRecords.isEmpty {
+            records.append(contentsOf: newRecords)
+        }
         records.removeAll { $0.timestamp < cutoff7d }
 
         let todayStart = Calendar.current.startOfDay(for: now)
@@ -175,8 +202,11 @@ public final class CodexUsageProvider: AIUsageProvider {
             return makeSnapshot(from: live, now: now, todayTokens: todayTokens, todayCost: todayCost, statusNote: nil)
         }
 
-        // 2. Offline fallback: latest rate_limits embedded in newest Codex rollout JSONL
-        if let local = readLatestLocalRateLimits() {
+        // 2. Offline fallback: latest rate_limits embedded in newest Codex rollout JSONL tail
+        let local = await Task.detached(priority: .utility) {
+            Self.readLatestLocalRateLimitsOffMain(sessionsDir: dir)
+        }.value
+        if let local {
             return makeSnapshot(from: local, now: now, todayTokens: todayTokens, todayCost: todayCost, statusNote: "From local rollout log")
         }
 
@@ -305,7 +335,7 @@ public final class CodexUsageProvider: AIUsageProvider {
         return Self.parseWhamUsageResponse(data)
     }
 
-    private func readLatestLocalRateLimits() -> ParsedRateLimits? {
+    private nonisolated static func readLatestLocalRateLimitsOffMain(sessionsDir: URL) -> ParsedRateLimits? {
         guard FileManager.default.fileExists(atPath: sessionsDir.path),
               let enumerator = FileManager.default.enumerator(
                 at: sessionsDir,
@@ -323,7 +353,14 @@ public final class CodexUsageProvider: AIUsageProvider {
         files.sort { $0.mtime > $1.mtime }
 
         for entry in files.prefix(5) {
-            guard let content = try? String(contentsOf: entry.url, encoding: .utf8) else { continue }
+            guard let handle = try? FileHandle(forReadingFrom: entry.url) else { continue }
+            defer { try? handle.close() }
+            let endOffset = (try? handle.seekToEnd()) ?? 0
+            let maxTail: UInt64 = 131_072
+            let startOffset = endOffset > maxTail ? (endOffset - maxTail) : 0
+            try? handle.seek(toOffset: startOffset)
+            guard let data = try? handle.readToEnd(), !data.isEmpty else { continue }
+            let content = String(decoding: data, as: UTF8.self)
             for line in content.split(separator: "\n").reversed() {
                 if line.contains("\"token_count\""),
                    let parsed = Self.parseRolloutRateLimitsLine(String(line)) {
@@ -334,21 +371,32 @@ public final class CodexUsageProvider: AIUsageProvider {
         return nil
     }
 
-    private func scanSessionsDirectory() {
+    private nonisolated static func scanSessionsOffMain(
+        sessionsDir: URL,
+        tailer: IncrementalJSONLTailer,
+        modifiedSince cutoff: Date
+    ) -> [TokenUsageRecord] {
         guard FileManager.default.fileExists(atPath: sessionsDir.path),
               let enumerator = FileManager.default.enumerator(
                 at: sessionsDir,
-                includingPropertiesForKeys: [.isRegularFileKey],
+                includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
                 options: [.skipsHiddenFiles]
               ) else {
-            return
+            return []
         }
+        var collected: [TokenUsageRecord] = []
         for case let fileURL as URL in enumerator where fileURL.pathExtension == "jsonl" {
+            if let mtime = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+               mtime < cutoff {
+                continue
+            }
             let newRecords = tailer.readNewRecords(from: fileURL)
             if !newRecords.isEmpty {
-                records.append(contentsOf: newRecords)
+                collected.append(contentsOf: newRecords)
             }
         }
+        tailer.pruneMissingFiles()
+        return collected
     }
 
     private func makeSnapshot(
@@ -430,8 +478,13 @@ public final class CursorUsageProvider: AIUsageProvider {
     }
 
     public func refresh(now: Date = Date()) async -> AIProviderSnapshot {
-        let token = try? keychain.getString(account: "ai.cursor.token")
-        let hasLocalDB = FileManager.default.fileExists(atPath: dbURL.path)
+        let kc = keychain
+        let dbPath = dbURL.path
+        let (token, hasLocalDB) = await Task.detached(priority: .utility) {
+            let t = (try? kc.getString(account: "ai.cursor.token"))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let exists = FileManager.default.fileExists(atPath: dbPath)
+            return (t, exists)
+        }.value
 
         if let token, !token.isEmpty,
            let url = URL(string: "https://cursor.com/api/usage") {
@@ -451,14 +504,22 @@ public final class CursorUsageProvider: AIUsageProvider {
                     iconSystemName: "cursorarrow.rays",
                     windowUsedRatio: Double(used) / Double(maxReq),
                     windowLabel: "\(used)/\(maxReq) reqs",
-                    tokensToday: used,
+                    tokensToday: 0,
                     costTodayUSD: 0,
                     statusNote: nil
                 )
             }
         }
 
-        let planNote = hasLocalDB ? (readMembershipType() ?? "Connect Cursor token in Settings") : "Not installed / no token"
+        let planNote: String
+        if hasLocalDB {
+            let membership = await Task.detached(priority: .utility) {
+                Self.readMembershipTypeOffMain(dbPath: dbPath)
+            }.value
+            planNote = membership ?? "Connect Cursor token in Settings"
+        } else {
+            planNote = "Not installed / no token"
+        }
         return AIProviderSnapshot(
             id: providerID,
             displayName: displayName,
@@ -473,12 +534,14 @@ public final class CursorUsageProvider: AIUsageProvider {
 
     public func recentDailySeries(now: Date) -> [DailyTokenPoint] { [] }
 
-    private func readMembershipType() -> String? {
+    private nonisolated static func readMembershipTypeOffMain(dbPath: String) -> String? {
         var db: OpaquePointer?
-        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
             return nil
         }
         defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 200)
 
         var stmt: OpaquePointer?
         let query = "SELECT value FROM ItemTable WHERE key = 'cursorAuth/stripeMembershipType' LIMIT 1"
@@ -509,7 +572,13 @@ public final class CopilotUsageProvider: AIUsageProvider {
     }
 
     public func refresh(now: Date = Date()) async -> AIProviderSnapshot {
-        let token = (try? keychain.getString(account: "ai.copilot.token")) ?? readLocalOAuthToken()
+        let kc = keychain
+        let dir = configDir
+        let token: String? = await Task.detached(priority: .utility) { () -> String? in
+            let stored = (try? kc.getString(account: "ai.copilot.token"))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let stored, !stored.isEmpty { return stored }
+            return Self.readLocalOAuthTokenOffMain(configDir: dir)
+        }.value
         if let token, !token.isEmpty,
            let url = URL(string: "https://api.github.com/copilot_internal/user") {
             var req = URLRequest(url: url)
@@ -524,14 +593,15 @@ public final class CopilotUsageProvider: AIUsageProvider {
                let premium = snapshots["premium_interactions"] as? [String: Any] {
                 let pctRemaining = premium["percent_remaining"] as? Double ?? 100.0
                 let usedRatio = max(0.0, min(1.0, (100.0 - pctRemaining) / 100.0))
-                let reset = json["quota_reset_date"] as? String
+                let rawReset = json["quota_reset_date"] as? String
+                let formattedReset = AntigravityUsageParser.formatResetCountdown(rawReset, now: now) ?? rawReset
                 return AIProviderSnapshot(
                     id: providerID,
                     displayName: displayName,
                     iconSystemName: "chevron.left.forwardslash.chevron.right",
                     windowUsedRatio: usedRatio,
                     windowLabel: "Premium quota",
-                    resetCountdownText: reset,
+                    resetCountdownText: formattedReset,
                     tokensToday: 0,
                     costTodayUSD: 0,
                     statusNote: nil
@@ -553,7 +623,7 @@ public final class CopilotUsageProvider: AIUsageProvider {
 
     public func recentDailySeries(now: Date) -> [DailyTokenPoint] { [] }
 
-    private func readLocalOAuthToken() -> String? {
+    private nonisolated static func readLocalOAuthTokenOffMain(configDir: URL) -> String? {
         for filename in ["hosts.json", "apps.json"] {
             let url = configDir.appendingPathComponent(filename)
             guard let data = try? Data(contentsOf: url),

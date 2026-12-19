@@ -49,6 +49,26 @@ struct NotchCoreKitTests {
         // 3.0 + 7.5 + 0.3 = 10.8
         let cost = catalog.costUSD(for: record)
         #expect(abs(cost - 10.8) < 0.0001)
+
+        // Specific prefixes match before shorter prefixes
+        let miniPricing = catalog.pricing(for: "gpt-4o-mini-2024-07-18")
+        #expect(abs(miniPricing.inputPerMillionUSD - 0.15) < 0.0001)
+        let codexPricing = catalog.pricing(for: "gpt-5-codex")
+        #expect(abs(codexPricing.inputPerMillionUSD - 1.5) < 0.0001)
+    }
+
+    @Test("LiveActivityCoordinator automatically removes activities after expiresAt")
+    @MainActor
+    func coordinatorAutoExpires() async {
+        let coordinator = LiveActivityCoordinator(maxVisibleSlots: 3)
+        let now = Date()
+        coordinator.updateActivities([
+            LiveActivityItem(id: "short", moduleID: "shell", title: "Done", iconSystemName: "checkmark", priority: .runningShell, expiresAt: now.addingTimeInterval(0.12), createdAt: now)
+        ], for: "shell", now: now)
+        #expect(coordinator.visibleActivities.map(\.id) == ["short"])
+
+        try? await Task.sleep(for: .milliseconds(250))
+        #expect(coordinator.visibleActivities.isEmpty)
     }
 
     @Test("JSONLUsageParser handles Claude, Codex, and malformed lines")

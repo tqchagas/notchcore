@@ -49,4 +49,15 @@ struct ShellActivityModuleTests {
         let after = try String(contentsOf: zshrc, encoding: .utf8)
         #expect(after.contains("export PATH=\"/opt/homebrew/bin:$PATH\""))
     }
+
+    @Test("Out-of-order end before start with matching seq does not create phantom active command")
+    @MainActor
+    func outOfOrderStartEndIgnored() async {
+        let module = ShellActivityModule(ipcBroker: LocalIPCBroker())
+        let now = Date()
+
+        await module.handleEnvelope(IPCEnvelope(source: "shell", event: "end", payload: ["cmd": "ls", "pid": "999", "seq": "7", "exit": "0"]), now: now)
+        await module.handleEnvelope(IPCEnvelope(source: "shell", event: "start", payload: ["cmd": "ls", "pid": "999", "seq": "7"]), now: now)
+        #expect(module.activeCommands.isEmpty)
+    }
 }

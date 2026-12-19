@@ -31,7 +31,8 @@ public final class PomodoroModule: LiveActivityProvider, PeekContentProvider, To
     @ObservationIgnored private var targetEndDate: Date?
     @ObservationIgnored private var stopwatchStartDate: Date?
     @ObservationIgnored private var stopwatchAccumulated: TimeInterval = 0
-    @ObservationIgnored private var tickTask: Task<Void, Never>?
+    @ObservationIgnored private var sessionCountDay: Date = Calendar.current.startOfDay(for: Date())
+    @ObservationIgnored private nonisolated(unsafe) var tickTask: Task<Void, Never>?
 
     @ObservationIgnored private var activitiesContinuation: AsyncStream<[LiveActivityItem]>.Continuation?
     @ObservationIgnored public let activitiesStream: AsyncStream<[LiveActivityItem]>
@@ -45,6 +46,10 @@ public final class PomodoroModule: LiveActivityProvider, PeekContentProvider, To
         let t = AsyncStream.makeStream(of: NotchToast.self)
         self.toastStream = t.stream
         self.toastContinuation = t.continuation
+    }
+
+    deinit {
+        tickTask?.cancel()
     }
 
     public func start() async {
@@ -71,8 +76,16 @@ public final class PomodoroModule: LiveActivityProvider, PeekContentProvider, To
     }
 
     public func startStopwatch() {
+        if mode == .stopwatch && isRunning {
+            return
+        }
+        if mode != .stopwatch {
+            targetEndDate = nil
+            stopwatchAccumulated = 0
+        }
         mode = .stopwatch
         stopwatchStartDate = Date()
+        displayedSeconds = stopwatchAccumulated
         isRunning = true
         startTickLoop()
         publishLiveActivity()
@@ -132,6 +145,11 @@ public final class PomodoroModule: LiveActivityProvider, PeekContentProvider, To
             tickTask?.cancel()
             tickTask = nil
             if mode == .focus {
+                let today = Calendar.current.startOfDay(for: now)
+                if today != sessionCountDay {
+                    sessionCountDay = today
+                    completedSessionsToday = 0
+                }
                 completedSessionsToday += 1
             }
             NSSound(named: "Glass")?.play()
@@ -150,8 +168,8 @@ public final class PomodoroModule: LiveActivityProvider, PeekContentProvider, To
         }
     }
 
-    public static func formatClock(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(ceil(seconds)))
+    public static func formatClock(_ seconds: TimeInterval, roundUp: Bool = true) -> String {
+        let total = max(0, Int(roundUp ? ceil(seconds) : floor(seconds)))
         let h = total / 3600
         let m = (total % 3600) / 60
         let s = total % 60
@@ -173,7 +191,9 @@ public final class PomodoroModule: LiveActivityProvider, PeekContentProvider, To
     }
 
     private func publishLiveActivity() {
-        guard isRunning || (mode != .stopwatch && displayedSeconds > 0 && displayedSeconds < lastConfiguredDuration) else {
+        let hasPausedProgress = (mode == .stopwatch && displayedSeconds > 0)
+            || (mode != .stopwatch && displayedSeconds > 0 && displayedSeconds < lastConfiguredDuration)
+        guard isRunning || hasPausedProgress else {
             activitiesContinuation?.yield([])
             return
         }
@@ -182,7 +202,7 @@ public final class PomodoroModule: LiveActivityProvider, PeekContentProvider, To
                 id: "pomodoro-timer",
                 moduleID: id,
                 title: mode.rawValue,
-                subtitle: Self.formatClock(displayedSeconds),
+                subtitle: Self.formatClock(displayedSeconds, roundUp: mode != .stopwatch),
                 iconSystemName: "timer",
                 accentColorName: "orange",
                 priority: .runningShell,
@@ -233,7 +253,7 @@ private struct PomodoroHomeCardView: View {
                 }
             }
 
-            Text(PomodoroModule.formatClock(module.displayedSeconds))
+            Text(PomodoroModule.formatClock(module.displayedSeconds, roundUp: module.mode != .stopwatch))
                 .font(.system(size: 28, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(accent)

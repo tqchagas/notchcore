@@ -5,6 +5,7 @@ struct NotchSettingsView: View {
     @Environment(\.notchAppearance) private var appearance
     @Bindable var registry: ModuleRegistry
     let onRelayout: () -> Void
+    var onModuleDisabled: ((String) -> Void)? = nil
 
     var body: some View {
         ScrollView {
@@ -137,11 +138,11 @@ struct NotchSettingsView: View {
                     .foregroundStyle(NotchTheme.textSecondary)
                     .frame(width: 96, alignment: .leading)
                 NotchCapsuleBar(
-                    value: (registry.settings.expandedWidth - 820) / (1080 - 820),
+                    value: (registry.settings.expandedWidth - 840) / (1080 - 840),
                     tint: accentColor,
                     height: 5
                 ) { ratio in
-                    registry.settings.expandedWidth = (820 + ratio * (1080 - 820)).rounded()
+                    registry.settings.expandedWidth = (840 + ratio * (1080 - 840)).rounded()
                     onRelayout()
                 }
             }
@@ -152,11 +153,11 @@ struct NotchSettingsView: View {
                     .foregroundStyle(NotchTheme.textSecondary)
                     .frame(width: 96, alignment: .leading)
                 NotchCapsuleBar(
-                    value: (registry.settings.expandedHeight - 320) / (560 - 320),
+                    value: (registry.settings.expandedHeight - 360) / (560 - 360),
                     tint: accentColor,
                     height: 5
                 ) { ratio in
-                    registry.settings.expandedHeight = (320 + ratio * (560 - 320)).rounded()
+                    registry.settings.expandedHeight = (360 + ratio * (560 - 360)).rounded()
                     onRelayout()
                 }
             }
@@ -176,6 +177,15 @@ struct NotchSettingsView: View {
             Toggle("Peek on Hover", isOn: Binding(
                 get: { registry.settings.hoverToOpenEnabled },
                 set: { registry.settings.hoverToOpenEnabled = $0 }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .font(.callout)
+            .foregroundStyle(.white.opacity(0.9))
+
+            Toggle("Auto-Collapse on Outside Click", isOn: Binding(
+                get: { registry.settings.autoCollapseOnOutsideClick },
+                set: { registry.settings.autoCollapseOnOutsideClick = $0 }
             ))
             .toggleStyle(.switch)
             .controlSize(.small)
@@ -246,6 +256,9 @@ struct NotchSettingsView: View {
                         set: { enabled in
                             Task {
                                 await registry.setModuleEnabled(module.id, enabled: enabled)
+                                if !enabled, let tab = module as? any NotchTabProvider {
+                                    onModuleDisabled?(tab.tabID)
+                                }
                                 onRelayout()
                             }
                         }

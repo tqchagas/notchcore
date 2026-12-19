@@ -7,11 +7,27 @@ import SwiftUI
 public final class MenuBarDetachManager: NSObject {
     public private(set) var detachedTabIDs: Set<String> = []
 
-    private var statusItems: [String: NSStatusItem] = [:]
-    private var popovers: [String: NSPopover] = [:]
+    @ObservationIgnored private nonisolated(unsafe) var statusItems: [String: NSStatusItem] = [:]
+    @ObservationIgnored private nonisolated(unsafe) var popovers: [String: NSPopover] = [:]
 
     public override init() {
         super.init()
+    }
+
+    deinit {
+        let items = Array(statusItems.values)
+        let pops = Array(popovers.values)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                pops.forEach { $0.close() }
+                items.forEach { NSStatusBar.system.removeStatusItem($0) }
+            }
+        } else {
+            DispatchQueue.main.async {
+                pops.forEach { $0.close() }
+                items.forEach { NSStatusBar.system.removeStatusItem($0) }
+            }
+        }
     }
 
     public func isDetached(_ tabID: String) -> Bool {
@@ -22,12 +38,13 @@ public final class MenuBarDetachManager: NSObject {
         tabID: String,
         title: String,
         iconSystemName: String,
+        settings: SettingsStore? = nil,
         content: AnyView
     ) {
         if isDetached(tabID) {
             reattach(tabID: tabID)
         } else {
-            detach(tabID: tabID, title: title, iconSystemName: iconSystemName, content: content)
+            detach(tabID: tabID, title: title, iconSystemName: iconSystemName, settings: settings, content: content)
         }
     }
 
@@ -35,6 +52,7 @@ public final class MenuBarDetachManager: NSObject {
         tabID: String,
         title: String,
         iconSystemName: String,
+        settings: SettingsStore? = nil,
         content: AnyView
     ) {
         reattach(tabID: tabID)
@@ -50,10 +68,15 @@ public final class MenuBarDetachManager: NSObject {
 
         let popover = NSPopover()
         popover.behavior = .transient
-        popover.contentSize = NSSize(width: 440, height: 360)
+        popover.contentSize = NSSize(width: 480, height: 380)
         popover.appearance = NSAppearance(named: .darkAqua)
         popover.contentViewController = NSHostingController(
-            rootView: DetachedPopoverContainerView(title: title, icon: iconSystemName, content: content) { [weak self] in
+            rootView: DetachedPopoverContainerView(
+                title: title,
+                icon: iconSystemName,
+                settings: settings,
+                content: content
+            ) { [weak self] in
                 self?.reattach(tabID: tabID)
             }
         )
@@ -62,7 +85,10 @@ public final class MenuBarDetachManager: NSObject {
         popovers[tabID] = popover
         detachedTabIDs.insert(tabID)
 
-        if let button = item.button {
+        // Defer showing by one runloop tick so WindowServer lays out the new NSStatusItem first.
+        DispatchQueue.main.async { [weak popover, weak item] in
+            guard let popover, let button = item?.button else { return }
+            NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }
     }
@@ -89,6 +115,7 @@ public final class MenuBarDetachManager: NSObject {
         if popover.isShown {
             popover.performClose(sender)
         } else {
+            NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
         }
     }
@@ -97,10 +124,14 @@ public final class MenuBarDetachManager: NSObject {
 private struct DetachedPopoverContainerView: View {
     let title: String
     let icon: String
+    let settings: SettingsStore?
     let content: AnyView
     let onReattach: () -> Void
 
     var body: some View {
+        let appearance = settings?.appearanceMode ?? .black
+        let accent = settings?.accentPreset ?? .mint
+
         VStack(spacing: 0) {
             HStack {
                 Label(title, systemImage: icon)
@@ -122,6 +153,8 @@ private struct DetachedPopoverContainerView: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .environment(\.notchAppearance, appearance)
+        .environment(\.notchAccent, accent)
         .background(Color(red: 0.08, green: 0.08, blue: 0.095))
         .preferredColorScheme(.dark)
     }

@@ -27,7 +27,9 @@ public struct QuicklinkItem: Identifiable, Codable, Equatable, Sendable {
     public func resolvedURL(query: String?) -> URL? {
         let trimmedQuery = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if urlTemplate.contains("{query}") {
-            let encoded = trimmedQuery.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmedQuery
+            var allowed = CharacterSet.urlQueryAllowed
+            allowed.remove(charactersIn: "&=+?#")
+            let encoded = trimmedQuery.addingPercentEncoding(withAllowedCharacters: allowed) ?? trimmedQuery
             return URL(string: urlTemplate.replacingOccurrences(of: "{query}", with: encoded))
         }
         return URL(string: urlTemplate)
@@ -68,6 +70,31 @@ public struct InstalledAppItem: Identifiable, Equatable, Sendable {
         self.id = url.path
         self.name = name
         self.url = url
+    }
+}
+
+public struct PaletteClipboardHit: Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    public let subtitle: String
+    public let iconSystemName: String
+    public let isPinned: Bool
+    public let copy: @MainActor @Sendable () -> Void
+
+    public init(
+        id: String,
+        title: String,
+        subtitle: String,
+        iconSystemName: String = "doc.on.clipboard",
+        isPinned: Bool = false,
+        copy: @escaping @MainActor @Sendable () -> Void
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.iconSystemName = iconSystemName
+        self.isPinned = isPinned
+        self.copy = copy
     }
 }
 
@@ -116,8 +143,12 @@ public final class CommandPaletteModule: NotchTabProvider, ToastProvider, Settin
     public private(set) var installedApps: [InstalledAppItem] = []
     public var actionsProvider: (() -> [PaletteAction])?
     public var clipboardSearchProvider: ((String) -> [(title: String, copy: () -> Void)])?
+    public var clipboardItemsProvider: ((String, Int) -> [PaletteClipboardHit])?
     public var processSearchProvider: ((String) -> [PaletteProcessHit])?
+    public var onEnterKillMode: (() -> Void)?
+    public var onOpenClipboardTab: (() -> Void)?
     public var onRequestCollapse: (() -> Void)?
+    public var onCollapseAndRestoreApp: (() -> Void)?
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let quicklinksKey = "notchcore.palette.quicklinks"
@@ -135,7 +166,10 @@ public final class CommandPaletteModule: NotchTabProvider, ToastProvider, Settin
     public func start() async {
         guard state != .running else { return }
         state = .running
-        scanInstalledApps()
+        let scanned = await Task.detached(priority: .utility) {
+            Self.scanInstalledAppsOffMain()
+        }.value
+        installedApps = scanned
     }
 
     public func stop() async {
@@ -190,6 +224,50 @@ public final class CommandPaletteModule: NotchTabProvider, ToastProvider, Settin
         onRequestCollapse?()
     }
 
+    /// Detects Raycast-style clipboard prefixes (`cli`, `clip`, `clipboard`, `cb`) and returns the optional filter query.
+    nonisolated public static func parseClipboardQuery(_ rawQuery: String) -> String? {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+        guard let head = parts.first?.lowercased() else { return nil }
+        let isClipPrefix = head == "cb" || (head.count >= 3 && "clipboard".hasPrefix(head))
+        guard isClipPrefix else { return nil }
+        return parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
+    }
+
+    public func copyClipboardHit(_ hit: PaletteClipboardHit) {
+        hit.copy()
+        query = ""
+        toastContinuation?.yield(NotchToast(
+            title: "Copied from Clipboard",
+            subtitle: hit.title,
+            iconSystemName: "doc.on.doc.fill",
+            accentColorName: "purple",
+            targetTabID: "clipboard",
+            duration: 1.8
+        ))
+        if let onCollapseAndRestoreApp {
+            onCollapseAndRestoreApp()
+        } else {
+            onRequestCollapse?()
+        }
+    }
+
+    public func resolvedClipboardHits(filter: String, limit: Int) -> [PaletteClipboardHit] {
+        if let provider = clipboardItemsProvider {
+            return provider(filter, limit)
+        }
+        guard !filter.isEmpty, let legacy = clipboardSearchProvider else { return [] }
+        return legacy(filter).prefix(limit).enumerated().map { idx, item in
+            PaletteClipboardHit(
+                id: "legacy-\(idx)",
+                title: item.title,
+                subtitle: "Clipboard History",
+                copy: { item.copy() }
+            )
+        }
+    }
+
     public func matchQuicklinks(for rawQuery: String) -> [(item: QuicklinkItem, arg: String?)] {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
@@ -230,7 +308,7 @@ public final class CommandPaletteModule: NotchTabProvider, ToastProvider, Settin
         }
     }
 
-    private func scanInstalledApps() {
+    private nonisolated static func scanInstalledAppsOffMain() -> [InstalledAppItem] {
         let dirs = [
             URL(fileURLWithPath: "/Applications"),
             URL(fileURLWithPath: "/System/Applications"),
@@ -251,7 +329,7 @@ public final class CommandPaletteModule: NotchTabProvider, ToastProvider, Settin
                 }
             }
         }
-        installedApps = found.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return found.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     private func loadQuicklinks() {
@@ -291,39 +369,107 @@ public final class CommandPaletteModule: NotchTabProvider, ToastProvider, Settin
 private struct CommandPaletteTabView: View {
     @Bindable var module: CommandPaletteModule
     @FocusState private var searchFocused: Bool
+    @State private var selectedIndex: Int = 0
+
+    private struct SelectableEntry: Identifiable {
+        let id: String
+        let run: @MainActor () -> Void
+    }
 
     var body: some View {
         let mathResult = QuickMathEngine.evaluate(module.query)
         let trimmedQuery = module.query.trimmingCharacters(in: .whitespacesAndNewlines)
         let isKillCommand = trimmedQuery.lowercased() == "kill" || trimmedQuery.lowercased().hasPrefix("kill ")
         let killArg = isKillCommand ? String(trimmedQuery.dropFirst(4)).trimmingCharacters(in: .whitespaces) : nil
-        let processHits = isKillCommand ? (module.processSearchProvider?(killArg ?? "") ?? []) : []
-        let matchedLinks = isKillCommand ? [] : module.matchQuicklinks(for: module.query)
-        let matchedApps = isKillCommand ? [] : module.matchApps(for: module.query)
-        let matchedActions = isKillCommand ? [] : module.matchActions(for: module.query)
-        let clipboardHits = (!isKillCommand && module.query.count >= 2) ? (module.clipboardSearchProvider?(module.query) ?? []) : []
+        let clipboardModeFilter = isKillCommand ? nil : CommandPaletteModule.parseClipboardQuery(trimmedQuery)
+        let isClipboardMode = clipboardModeFilter != nil
 
-        VStack(spacing: 10) {
+        let processHits = isKillCommand ? (module.processSearchProvider?(killArg ?? "") ?? []) : []
+        let clipboardHits: [PaletteClipboardHit] = {
+            if let clipFilter = clipboardModeFilter {
+                return module.resolvedClipboardHits(filter: clipFilter, limit: 12)
+            }
+            if !isKillCommand && trimmedQuery.count >= 2 {
+                return module.resolvedClipboardHits(filter: trimmedQuery, limit: 4)
+            }
+            return []
+        }()
+        let matchedLinks = (isKillCommand || isClipboardMode) ? [] : module.matchQuicklinks(for: module.query)
+        let matchedApps = (isKillCommand || isClipboardMode) ? [] : module.matchApps(for: module.query)
+        let matchedActions = (isKillCommand || isClipboardMode) ? [] : module.matchActions(for: module.query)
+
+        // Build ordered selectable rows matching visual order for ↑ / ↓ / ↩ keyboard navigation (Raycast UX).
+        var orderedEntries: [SelectableEntry] = []
+        if isClipboardMode {
+            for hit in clipboardHits {
+                orderedEntries.append(SelectableEntry(id: "clip-\(hit.id)") {
+                    module.copyClipboardHit(hit)
+                })
+            }
+        } else {
+            if let killArg, !killArg.isEmpty {
+                for proc in processHits {
+                    orderedEntries.append(SelectableEntry(id: "proc-\(proc.id)") {
+                        proc.kill()
+                        module.query = ""
+                    })
+                }
+            }
+            if let eval = mathResult {
+                orderedEntries.append(SelectableEntry(id: "math-eval") {
+                    module.copyMathResult(eval)
+                })
+            }
+            for pair in matchedLinks {
+                orderedEntries.append(SelectableEntry(id: "link-\(pair.item.id)") {
+                    module.openQuicklink(pair.item, queryArg: pair.arg)
+                })
+            }
+            for app in matchedApps {
+                orderedEntries.append(SelectableEntry(id: "app-\(app.id)") {
+                    module.openApp(app)
+                })
+            }
+            for hit in clipboardHits {
+                orderedEntries.append(SelectableEntry(id: "clip-\(hit.id)") {
+                    module.copyClipboardHit(hit)
+                })
+            }
+            for action in matchedActions {
+                orderedEntries.append(SelectableEntry(id: "act-\(action.id)") {
+                    action.run()
+                    module.query = ""
+                })
+            }
+        }
+
+        let clampedSelection = orderedEntries.isEmpty ? -1 : min(max(0, selectedIndex), orderedEntries.count - 1)
+        let selectedRowID: String? = clampedSelection >= 0 ? orderedEntries[clampedSelection].id : nil
+
+        return VStack(spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.white.opacity(0.6))
-                TextField("Calc (15% de 890), kill <process>, Quicklinks (g, gh), Apps, Clipboard…", text: $module.query)
+                Image(systemName: isClipboardMode ? "doc.on.clipboard.fill" : "magnifyingglass")
+                    .foregroundStyle(isClipboardMode ? NotchTheme.purple : .white.opacity(0.6))
+                TextField("Type clipboard, calc (15% de 890), kill <app>, quicklinks, apps…", text: $module.query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .foregroundStyle(.white)
                     .focused($searchFocused)
+                    .onKeyPress(.downArrow) {
+                        guard !orderedEntries.isEmpty else { return .ignored }
+                        selectedIndex = (clampedSelection + 1) % orderedEntries.count
+                        return .handled
+                    }
+                    .onKeyPress(.upArrow) {
+                        guard !orderedEntries.isEmpty else { return .ignored }
+                        selectedIndex = (clampedSelection - 1 + orderedEntries.count) % orderedEntries.count
+                        return .handled
+                    }
                     .onSubmit {
-                        if let firstProc = processHits.first {
-                            firstProc.kill()
-                            module.query = ""
-                        } else if let mathResult {
-                            module.copyMathResult(mathResult)
-                        } else if let firstLink = matchedLinks.first {
-                            module.openQuicklink(firstLink.item, queryArg: firstLink.arg)
-                        } else if let firstApp = matchedApps.first {
-                            module.openApp(firstApp)
-                        } else if let firstAction = matchedActions.first {
-                            firstAction.run()
+                        if clampedSelection >= 0, clampedSelection < orderedEntries.count {
+                            orderedEntries[clampedSelection].run()
+                        } else if isClipboardMode {
+                            module.onOpenClipboardTab?()
                             module.query = ""
                         }
                     }
@@ -338,7 +484,7 @@ private struct CommandPaletteTabView: View {
                     .buttonStyle(.plain)
                 }
 
-                Text("⌃⌥K")
+                Text("↑↓ ↩")
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.45))
                     .padding(.horizontal, 6)
@@ -351,168 +497,274 @@ private struct CommandPaletteTabView: View {
             .padding(.horizontal, 14)
             .padding(.top, 8)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    if !processHits.isEmpty {
-                        sectionHeader("Kill Process (↩ Kill • ⚡ Force Kill)")
-                        ForEach(processHits) { proc in
-                            HStack(spacing: 10) {
-                                Image(systemName: "xmark.octagon.fill")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(.red)
-                                    .frame(width: 28, height: 28)
-                                    .background(Color.red.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
-
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(proc.name)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(1)
-                                    Text(proc.detail)
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundStyle(.white.opacity(0.6))
-                                        .lineLimit(1)
-                                }
-
-                                Spacer()
-
-                                Button("Kill") {
-                                    proc.kill()
-                                    module.query = ""
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-
-                                Button {
-                                    proc.forceKill()
-                                    module.query = ""
-                                } label: {
-                                    Image(systemName: "bolt.fill")
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(.red)
-                                .controlSize(.mini)
-                                .help("Force Kill (SIGKILL)")
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(Color(red: 0.145, green: 0.145, blue: 0.155), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                        }
-                    }
-
-                    if let eval = mathResult {
-                        Button {
-                            module.copyMathResult(eval)
-                        } label: {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if isClipboardMode {
                             HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(eval.expression)
-                                        .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.65))
-                                    Text("= \(eval.formatted)")
-                                        .font(.system(size: 24, weight: .bold, design: .rounded))
-                                        .foregroundStyle(.green)
-                                }
+                                sectionHeader(
+                                    (clipboardModeFilter?.isEmpty == false)
+                                        ? "Clipboard History — \"\(clipboardModeFilter!)\" (↩ Copy)"
+                                        : "Clipboard History (↑↓ Select • ↩ Copy)"
+                                )
                                 Spacer()
-                                Label("Copy (↩)", systemImage: "doc.on.doc")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.white.opacity(0.85))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Color.green.opacity(0.24), in: Capsule())
+                                if let openFull = module.onOpenClipboardTab {
+                                    Button("Full View (⌃⌥V)") {
+                                        module.query = ""
+                                        openFull()
+                                    }
+                                    .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.purple))
+                                }
                             }
-                            .padding(12)
-                            .background(Color(red: 0.145, green: 0.165, blue: 0.155), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(Color.green.opacity(0.35), lineWidth: 0.75)
+
+                            if clipboardHits.isEmpty {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "doc.on.clipboard")
+                                        .foregroundStyle(NotchTheme.textTertiary)
+                                    Text(clipboardModeFilter?.isEmpty == false ? "No clipboard items matching \"\(clipboardModeFilter!)\"" : "Clipboard history is empty.")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(NotchTheme.textSecondary)
+                                }
+                                .padding(.vertical, 10)
+                            } else {
+                                ForEach(clipboardHits) { hit in
+                                    let rowID = "clip-\(hit.id)"
+                                    paletteRow(
+                                        icon: hit.isPinned ? "star.fill" : hit.iconSystemName,
+                                        tint: hit.isPinned ? NotchTheme.amber : NotchTheme.purple,
+                                        title: hit.title,
+                                        subtitle: hit.subtitle,
+                                        badge: "Copy ↩",
+                                        isSelected: selectedRowID == rowID
+                                    ) {
+                                        module.copyClipboardHit(hit)
+                                    }
+                                    .id(rowID)
+                                }
                             }
                         }
-                        .buttonStyle(.plain)
-                    }
 
-                    if !matchedLinks.isEmpty {
-                        sectionHeader("Quicklinks")
-                        ForEach(matchedLinks, id: \.item.id) { pair in
-                            paletteRow(
-                                icon: pair.item.iconSystemName,
-                                tint: .blue,
-                                title: pair.arg.map { "\(pair.item.name): \($0)" } ?? pair.item.name,
-                                subtitle: "\(pair.item.alias) • \(pair.item.urlTemplate)",
-                                badge: "Open ↩"
-                            ) {
-                                module.openQuicklink(pair.item, queryArg: pair.arg)
+                        if !processHits.isEmpty {
+                            sectionHeader(
+                                (killArg?.isEmpty == false)
+                                    ? "Kill Process (↩ Kill • ⚡ Force Kill)"
+                                    : "Kill Process — type process name to filter"
+                            )
+                            ForEach(processHits) { proc in
+                                let rowID = "proc-\(proc.id)"
+                                let isSel = selectedRowID == rowID
+                                HStack(spacing: 10) {
+                                    Image(systemName: "xmark.octagon.fill")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(.red)
+                                        .frame(width: 28, height: 28)
+                                        .background(Color.red.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
+
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(proc.name)
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(1)
+                                        Text(proc.detail)
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(.white.opacity(0.6))
+                                            .lineLimit(1)
+                                    }
+
+                                    Spacer()
+
+                                    Button("Kill") {
+                                        proc.kill()
+                                        module.query = ""
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+
+                                    Button {
+                                        proc.forceKill()
+                                        module.query = ""
+                                    } label: {
+                                        Image(systemName: "bolt.fill")
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(.red)
+                                    .controlSize(.mini)
+                                    .help("Force Kill (SIGKILL)")
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(
+                                    isSel ? Color.white.opacity(0.16) : Color(red: 0.145, green: 0.145, blue: 0.155),
+                                    in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                )
+                                .overlay {
+                                    if isSel {
+                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                            .strokeBorder(Color.red.opacity(0.55), lineWidth: 1)
+                                    }
+                                }
+                                .id(rowID)
+                            }
+                        }
+
+                        if let eval = mathResult {
+                            let isSel = selectedRowID == "math-eval"
+                            Button {
+                                module.copyMathResult(eval)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(eval.expression)
+                                            .font(.caption)
+                                            .foregroundStyle(.white.opacity(0.65))
+                                        Text("= \(eval.formatted)")
+                                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                                            .foregroundStyle(.green)
+                                    }
+                                    Spacer()
+                                    Label("Copy (↩)", systemImage: "doc.on.doc")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white.opacity(0.85))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Color.green.opacity(0.24), in: Capsule())
+                                }
+                                .padding(12)
+                                .background(Color(red: 0.145, green: 0.165, blue: 0.155), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(Color.green.opacity(isSel ? 0.75 : 0.35), lineWidth: isSel ? 1.2 : 0.75)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .id("math-eval")
+                        }
+
+                        if !matchedLinks.isEmpty {
+                            sectionHeader("Quicklinks")
+                            ForEach(matchedLinks, id: \.item.id) { pair in
+                                let rowID = "link-\(pair.item.id)"
+                                paletteRow(
+                                    icon: pair.item.iconSystemName,
+                                    tint: .blue,
+                                    title: pair.arg.map { "\(pair.item.name): \($0)" } ?? pair.item.name,
+                                    subtitle: "\(pair.item.alias) • \(pair.item.urlTemplate)",
+                                    badge: "Open ↩",
+                                    isSelected: selectedRowID == rowID
+                                ) {
+                                    module.openQuicklink(pair.item, queryArg: pair.arg)
+                                }
+                                .id(rowID)
+                            }
+                        }
+
+                        if !matchedApps.isEmpty {
+                            sectionHeader("Applications")
+                            ForEach(matchedApps) { app in
+                                let rowID = "app-\(app.id)"
+                                paletteRow(
+                                    icon: "app.fill",
+                                    tint: .purple,
+                                    title: app.name,
+                                    subtitle: app.url.path,
+                                    badge: "Launch",
+                                    isSelected: selectedRowID == rowID
+                                ) {
+                                    module.openApp(app)
+                                }
+                                .id(rowID)
+                            }
+                        }
+
+                        if !isClipboardMode && !clipboardHits.isEmpty {
+                            sectionHeader("Clipboard Matches")
+                            ForEach(clipboardHits) { hit in
+                                let rowID = "clip-\(hit.id)"
+                                paletteRow(
+                                    icon: hit.isPinned ? "star.fill" : hit.iconSystemName,
+                                    tint: hit.isPinned ? NotchTheme.amber : NotchTheme.purple,
+                                    title: hit.title,
+                                    subtitle: hit.subtitle,
+                                    badge: "Copy ↩",
+                                    isSelected: selectedRowID == rowID
+                                ) {
+                                    module.copyClipboardHit(hit)
+                                }
+                                .id(rowID)
+                            }
+                        }
+
+                        if !matchedActions.isEmpty {
+                            sectionHeader("NotchCore Actions")
+                            ForEach(matchedActions) { action in
+                                let rowID = "act-\(action.id)"
+                                paletteRow(
+                                    icon: action.iconSystemName,
+                                    tint: .orange,
+                                    title: action.title,
+                                    subtitle: action.subtitle,
+                                    badge: "Run",
+                                    isSelected: selectedRowID == rowID
+                                ) {
+                                    action.run()
+                                    module.query = ""
+                                }
+                                .id(rowID)
+                            }
+                        }
+
+                        if module.query.isEmpty && !module.mathHistory.isEmpty {
+                            sectionHeader("Recent Calculations")
+                            ForEach(module.mathHistory.prefix(4), id: \.expression) { item in
+                                paletteRow(
+                                    icon: "equal.circle",
+                                    tint: .green,
+                                    title: "\(item.expression) = \(item.formatted)",
+                                    subtitle: "Click to copy result",
+                                    badge: "Copy",
+                                    isSelected: false
+                                ) {
+                                    module.copyMathResult(item)
+                                }
                             }
                         }
                     }
-
-                    if !matchedApps.isEmpty {
-                        sectionHeader("Applications")
-                        ForEach(matchedApps) { app in
-                            paletteRow(
-                                icon: "app.fill",
-                                tint: .purple,
-                                title: app.name,
-                                subtitle: app.url.path,
-                                badge: "Launch"
-                            ) {
-                                module.openApp(app)
-                            }
-                        }
-                    }
-
-                    if !clipboardHits.isEmpty {
-                        sectionHeader("Clipboard Matches")
-                        ForEach(Array(clipboardHits.prefix(4).enumerated()), id: \.offset) { _, hit in
-                            paletteRow(
-                                icon: "doc.on.clipboard",
-                                tint: .purple,
-                                title: hit.title,
-                                subtitle: "Clipboard History",
-                                badge: "Copy"
-                            ) {
-                                hit.copy()
-                            }
-                        }
-                    }
-
-                    if !matchedActions.isEmpty {
-                        sectionHeader("NotchCore Actions")
-                        ForEach(matchedActions) { action in
-                            paletteRow(
-                                icon: action.iconSystemName,
-                                tint: .orange,
-                                title: action.title,
-                                subtitle: action.subtitle,
-                                badge: "Run"
-                            ) {
-                                action.run()
-                                module.query = ""
-                            }
-                        }
-                    }
-
-                    if module.query.isEmpty && !module.mathHistory.isEmpty {
-                        sectionHeader("Recent Calculations")
-                        ForEach(module.mathHistory.prefix(4), id: \.expression) { item in
-                            paletteRow(
-                                icon: "equal.circle",
-                                tint: .green,
-                                title: "\(item.expression) = \(item.formatted)",
-                                subtitle: "Click to copy result",
-                                badge: "Copy"
-                            ) {
-                                module.copyMathResult(item)
-                            }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 14)
+                }
+                .onChange(of: selectedRowID) { _, newID in
+                    if let newID {
+                        withAnimation(.easeOut(duration: 0.12)) {
+                            proxy.scrollTo(newID, anchor: .center)
                         }
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 14)
             }
         }
+        .onKeyPress(.downArrow) {
+            guard !orderedEntries.isEmpty else { return .ignored }
+            selectedIndex = (clampedSelection + 1) % orderedEntries.count
+            return .handled
+        }
+        .onKeyPress(.upArrow) {
+            guard !orderedEntries.isEmpty else { return .ignored }
+            selectedIndex = (clampedSelection - 1 + orderedEntries.count) % orderedEntries.count
+            return .handled
+        }
+        .onChange(of: module.query) { _, _ in
+            selectedIndex = 0
+        }
         .onAppear {
+            selectedIndex = 0
             searchFocused = true
+            DispatchQueue.main.async {
+                searchFocused = true
+            }
+        }
+        .onChange(of: isKillCommand) { _, enteredKill in
+            if enteredKill {
+                module.onEnterKillMode?()
+            }
         }
     }
 
@@ -523,38 +775,55 @@ private struct CommandPaletteTabView: View {
             .padding(.top, 2)
     }
 
-    private func paletteRow(icon: String, tint: Color, title: String, subtitle: String, badge: String, action: @escaping () -> Void) -> some View {
+    private func paletteRow(
+        icon: String,
+        tint: Color,
+        title: String,
+        subtitle: String,
+        badge: String,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(tint)
                     .frame(width: 28, height: 28)
-                    .background(tint.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
+                    .background(tint.opacity(isSelected ? 0.28 : 0.18), in: RoundedRectangle(cornerRadius: 8))
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                     Text(subtitle)
                         .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(.white.opacity(isSelected ? 0.72 : 0.55))
                         .lineLimit(1)
                 }
 
                 Spacer()
 
                 Text(badge)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(isSelected ? .white : .white.opacity(0.6))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(Color.white.opacity(0.08), in: Capsule())
+                    .background(isSelected ? tint.opacity(0.35) : Color.white.opacity(0.08), in: Capsule())
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(Color(red: 0.145, green: 0.145, blue: 0.155), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .background(
+                isSelected ? Color.white.opacity(0.15) : Color(red: 0.145, green: 0.145, blue: 0.155),
+                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+            )
+            .overlay {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(tint.opacity(0.55), lineWidth: 1)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

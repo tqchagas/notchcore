@@ -37,102 +37,119 @@ struct NotchToolsView: View {
 
     private var allTools: [NotchToolTile] {
         var tiles: [NotchToolTile] = []
+        let enabledTabIDs = Set(registry.tabs.map(\.tabID))
 
-        tiles.append(NotchToolTile(
-            id: "tool-palette",
-            title: "Command",
-            icon: "magnifyingglass",
-            category: .dev,
-            shortcut: "⌃⌥K",
-            isActive: false,
-            accent: NotchTheme.accent(for: accentPreset)
-        ) {
-            onSelectTab("palette")
-        })
+        if enabledTabIDs.contains("palette") {
+            tiles.append(NotchToolTile(
+                id: "tool-palette",
+                title: "Command",
+                icon: "magnifyingglass",
+                category: .dev,
+                shortcut: "⌃⌥K",
+                isActive: false,
+                accent: NotchTheme.accent(for: accentPreset)
+            ) {
+                onSelectTab("palette")
+            })
+        }
 
-        tiles.append(NotchToolTile(
-            id: "tool-agents",
-            title: "Agents & AI",
-            icon: "sparkles",
-            category: .dev,
-            shortcut: "⌘2",
-            isActive: registry.tabNeedsAttention("ai"),
-            accent: NotchTheme.purple
-        ) {
-            onSelectTab("ai")
-        })
+        if !registry.tabSections(for: .ai).isEmpty {
+            tiles.append(NotchToolTile(
+                id: "tool-agents",
+                title: "Agents & AI",
+                icon: "sparkles",
+                category: .dev,
+                shortcut: "⌘2",
+                isActive: registry.tabNeedsAttention("ai"),
+                accent: NotchTheme.purple
+            ) {
+                onSelectTab("ai")
+            })
+        }
 
-        tiles.append(NotchToolTile(
-            id: "tool-screenshot",
-            title: "Captures",
-            icon: "viewfinder",
-            category: .capture,
-            shortcut: "⌘7",
-            isActive: false,
-            accent: NotchTheme.blue
-        ) {
-            onSelectTab("screenshots")
-        })
+        if enabledTabIDs.contains("shelf") {
+            tiles.append(NotchToolTile(
+                id: "tool-screenshot",
+                title: "Captures",
+                icon: "viewfinder",
+                category: .capture,
+                shortcut: "⌘7",
+                isActive: false,
+                accent: NotchTheme.blue
+            ) {
+                onSelectTab("shelf")
+            })
+        }
 
-        tiles.append(NotchToolTile(
-            id: "tool-mirror",
-            title: "Mirror",
-            icon: "video",
-            category: .capture,
-            shortcut: nil,
-            isActive: false,
-            accent: NotchTheme.cyan
-        ) {
-            onSelectTab("mirror")
-        })
+        if enabledTabIDs.contains("mirror") {
+            tiles.append(NotchToolTile(
+                id: "tool-mirror",
+                title: "Mirror",
+                icon: "video",
+                category: .capture,
+                shortcut: nil,
+                isActive: false,
+                accent: NotchTheme.cyan
+            ) {
+                onSelectTab("mirror")
+            })
+        }
 
-        tiles.append(NotchToolTile(
-            id: "tool-clipboard",
-            title: "Clipboard",
-            icon: "doc.on.clipboard",
-            category: .capture,
-            shortcut: "⌃⌥V",
-            isActive: false,
-            accent: NotchTheme.purple
-        ) {
-            onSelectTab("clipboard")
-        })
+        if enabledTabIDs.contains("clipboard") {
+            tiles.append(NotchToolTile(
+                id: "tool-clipboard",
+                title: "Clipboard",
+                icon: "doc.on.clipboard",
+                category: .capture,
+                shortcut: "⌃⌥V",
+                isActive: false,
+                accent: NotchTheme.purple
+            ) {
+                onSelectTab("clipboard")
+            })
+        }
 
-        tiles.append(NotchToolTile(
-            id: "tool-terminal",
-            title: "Terminal",
-            icon: "terminal",
-            category: .dev,
-            shortcut: "⌘5",
-            isActive: false,
-            accent: NotchTheme.cyan
-        ) {
-            onSelectTab("terminal")
-        })
+        if enabledTabIDs.contains("terminal") {
+            tiles.append(NotchToolTile(
+                id: "tool-terminal",
+                title: "Terminal",
+                icon: "terminal",
+                category: .dev,
+                shortcut: "⌘5",
+                isActive: false,
+                accent: NotchTheme.cyan
+            ) {
+                onSelectTab("terminal")
+            })
+        }
 
-        tiles.append(NotchToolTile(
-            id: "tool-kill",
-            title: "Kill Process",
-            icon: "xmark.octagon",
-            category: .dev,
-            shortcut: "⌘6",
-            isActive: false,
-            accent: NotchTheme.red
-        ) {
-            onSelectTab("process-killer")
-        })
+        if enabledTabIDs.contains("processes") {
+            tiles.append(NotchToolTile(
+                id: "tool-kill",
+                title: "Kill Process",
+                icon: "xmark.octagon",
+                category: .dev,
+                shortcut: "⌘6",
+                isActive: false,
+                accent: NotchTheme.red
+            ) {
+                onSelectTab("processes")
+            })
+        }
 
-        tiles.append(NotchToolTile(
-            id: "tool-timer",
-            title: "Focus Timer",
-            icon: "timer",
-            category: .focus,
-            shortcut: "⌘1",
-            isActive: false,
-            accent: NotchTheme.mint
-        ) {
-            onSelectTab("home")
-        })
+        if registry.settings.isModuleEnabled("pomodoro", defaultValue: true) {
+            tiles.append(NotchToolTile(
+                id: "tool-timer",
+                title: "Focus Timer",
+                icon: "timer",
+                category: .focus,
+                shortcut: "⌘1",
+                isActive: false,
+                accent: NotchTheme.mint
+            ) {
+                onSelectTab("home")
+            })
+        }
 
         // Include live header quick toggles (Keep Awake, Clean Lock, etc.) directly as interactive tiles
         for quick in registry.headerQuickActions {

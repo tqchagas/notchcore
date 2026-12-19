@@ -39,7 +39,11 @@ public enum NotchGeometry {
            }) {
             return matched
         }
-        return NSScreen.screens.first(where: { $0.auxiliaryTopLeftArea != nil && $0.auxiliaryTopRightArea != nil })
+        return NSScreen.screens.first(where: { screen in
+            guard let left = screen.auxiliaryTopLeftArea,
+                  let right = screen.auxiliaryTopRightArea else { return false }
+            return right.minX > left.maxX
+        })
             ?? NSScreen.main
             ?? NSScreen.screens.first
     }

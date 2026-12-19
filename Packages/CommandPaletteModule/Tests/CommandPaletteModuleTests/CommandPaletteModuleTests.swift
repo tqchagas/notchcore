@@ -12,6 +12,10 @@ struct CommandPaletteModuleTests {
         #expect(abs((QuickMathEngine.evaluate("15% of 890")?.value ?? 0) - 133.5) < 0.001)
         #expect(abs((QuickMathEngine.evaluate("25% de 400")?.value ?? 0) - 100.0) < 0.001)
         #expect(abs((QuickMathEngine.evaluate("200 + 15%")?.value ?? 0) - 230.0) < 0.001)
+        #expect(QuickMathEngine.evaluate("1,000 + 500")?.value == 1500)
+        #expect(QuickMathEngine.evaluate("-2^2")?.value == -4)
+        #expect(QuickMathEngine.evaluate("(-2)^2")?.value == 4)
+        #expect(QuickMathEngine.evaluate(String(repeating: "(", count: 200) + "1" + String(repeating: ")", count: 200)) == nil)
         #expect(QuickMathEngine.evaluate("10 / 0") == nil)
         #expect(QuickMathEngine.evaluate("hello world") == nil)
     }
@@ -21,5 +25,19 @@ struct CommandPaletteModuleTests {
         let link = QuicklinkItem(alias: "g", name: "Google", urlTemplate: "https://www.google.com/search?q={query}")
         let resolved = link.resolvedURL(query: "swift 6 concurrency")
         #expect(resolved?.absoluteString == "https://www.google.com/search?q=swift%206%20concurrency")
+
+        let special = link.resolvedURL(query: "c++ & swift=6")
+        #expect(special?.absoluteString == "https://www.google.com/search?q=c%2B%2B%20%26%20swift%3D6")
+    }
+
+    @Test("parseClipboardQuery activates Raycast-style clipboard browsing on clip/clipboard/cb prefixes")
+    func clipboardQueryParsing() {
+        #expect(CommandPaletteModule.parseClipboardQuery("cli") == "")
+        #expect(CommandPaletteModule.parseClipboardQuery("clip") == "")
+        #expect(CommandPaletteModule.parseClipboardQuery("clipboard") == "")
+        #expect(CommandPaletteModule.parseClipboardQuery("clipboard swift test") == "swift test")
+        #expect(CommandPaletteModule.parseClipboardQuery("cb api key") == "api key")
+        #expect(CommandPaletteModule.parseClipboardQuery("swift") == nil)
+        #expect(CommandPaletteModule.parseClipboardQuery("cl") == nil)
     }
 }

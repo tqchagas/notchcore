@@ -34,12 +34,17 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
             recomputePillActivities()
         }
     }
-    public var playAlertSound: Bool = true
+    public var playAlertSound: Bool = true {
+        didSet {
+            UserDefaults.standard.set(playAlertSound, forKey: "notchcore.ai.playAlertSound")
+        }
+    }
 
     private let settings: SettingsStore
     private let keychain: KeychainStore
     private let providers: [String: any AIUsageProvider]
-    private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var inFlightRefresh: Task<Void, Never>?
 
     @ObservationIgnored private var activitiesContinuation: AsyncStream<[LiveActivityItem]>.Continuation?
     @ObservationIgnored public let activitiesStream: AsyncStream<[LiveActivityItem]>
@@ -51,6 +56,9 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
         self.settings = settings
         self.keychain = keychain
         self.pinTopProviderOnPill = UserDefaults.standard.bool(forKey: "notchcore.ai.pinTopProviderOnPill")
+        if UserDefaults.standard.object(forKey: "notchcore.ai.playAlertSound") != nil {
+            self.playAlertSound = UserDefaults.standard.bool(forKey: "notchcore.ai.playAlertSound")
+        }
         let act = AsyncStream.makeStream(of: [LiveActivityItem].self)
         self.activitiesStream = act.stream
         self.activitiesContinuation = act.continuation
@@ -81,11 +89,15 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
         ]
     }
 
+    deinit {
+        pollTask?.cancel()
+    }
+
     public func start() async {
         guard state != .running else { return }
         state = .running
-        await refreshNow()
         pollTask = Task { [weak self] in
+            await self?.refreshNow()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(45))
                 guard !Task.isCancelled else { break }
@@ -97,25 +109,58 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
     public func stop() async {
         pollTask?.cancel()
         pollTask = nil
+        inFlightRefresh?.cancel()
+        inFlightRefresh = nil
         state = .stopped
         activitiesContinuation?.yield([])
     }
 
     public func refreshNow() async {
-        let now = Date()
-        var ordered: [AIProviderSnapshot] = []
-        for id in settings.aiProviderOrder where !settings.hiddenAIProviders.contains(id) {
-            if let provider = providers[id] {
-                ordered.append(await provider.refresh(now: now))
+        if let existing = inFlightRefresh {
+            await existing.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let now = Date()
+            let activeIDs = self.settings.aiProviderOrder.filter { !self.settings.hiddenAIProviders.contains($0) }
+            let refreshTasks: [(String, Task<AIProviderSnapshot?, Never>)] = activeIDs.map { id in
+                (id, Task { @MainActor [weak self] in
+                    guard let provider = self?.providers[id] else { return nil }
+                    return await provider.refresh(now: now)
+                })
             }
-        }
-        snapshots = ordered
 
-        if let claude = providers["claude"] {
-            dailySeries = claude.recentDailySeries(now: now)
-        }
+            var ordered: [AIProviderSnapshot] = []
+            for (_, t) in refreshTasks {
+                if let snap = await t.value {
+                    ordered.append(snap)
+                }
+            }
+            guard !Task.isCancelled else { return }
+            self.snapshots = ordered
 
-        recomputePillActivities()
+            // Aggregate 7-day token series across all visible providers.
+            var byDay: [Date: (tokens: Int, cost: Double)] = [:]
+            for id in activeIDs {
+                guard let provider = self.providers[id] else { continue }
+                for point in provider.recentDailySeries(now: now) {
+                    var cur = byDay[point.date] ?? (0, 0)
+                    cur.tokens += point.tokens
+                    cur.cost += point.costUSD
+                    byDay[point.date] = cur
+                }
+            }
+            self.dailySeries = byDay.keys.sorted().map { day in
+                let b = byDay[day]!
+                return DailyTokenPoint(date: day, tokens: b.tokens, costUSD: b.cost)
+            }
+
+            self.recomputePillActivities()
+        }
+        inFlightRefresh = task
+        await task.value
+        inFlightRefresh = nil
     }
 
     private func recomputePillActivities() {
@@ -139,6 +184,17 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
                     windowLabel: snap.secondaryWindowLabel ?? "7d window",
                     ratio: secRatio,
                     resetText: snap.secondaryResetCountdownText,
+                    minTier: minTier,
+                    alerts: &alerts
+                )
+            }
+            for bucket in snap.extraBuckets where !bucket.isDisabled {
+                evaluateWindowAlert(
+                    key: "\(snap.id)-bucket-\(bucket.id)",
+                    providerName: snap.displayName,
+                    windowLabel: bucket.label,
+                    ratio: bucket.usedRatio,
+                    resetText: bucket.resetCountdownText,
                     minTier: minTier,
                     alerts: &alerts
                 )
@@ -497,6 +553,7 @@ private struct AIUsageSettingsView: View {
 
     @State private var cursorToken = ""
     @State private var copilotToken = ""
+    @State private var tokenError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -555,12 +612,24 @@ private struct AIUsageSettingsView: View {
                             .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
                     }
                 Button("Save") {
-                    try? keychain.setString(cursorToken, account: "ai.cursor.token")
-                    cursorToken = ""
+                    let trimmed = cursorToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    do {
+                        try keychain.setString(trimmed, account: "ai.cursor.token")
+                        cursorToken = ""
+                        tokenError = nil
+                        onReload()
+                    } catch {
+                        tokenError = error.localizedDescription
+                    }
+                }
+                .disabled(cursorToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.blue, isProminent: !cursorToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                Button("Clear") {
+                    try? keychain.delete(account: "ai.cursor.token")
                     onReload()
                 }
-                .disabled(cursorToken.isEmpty)
-                .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.blue, isProminent: !cursorToken.isEmpty))
+                .buttonStyle(NotchPillButtonStyle())
             }
 
             HStack(spacing: 8) {
@@ -576,12 +645,30 @@ private struct AIUsageSettingsView: View {
                             .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
                     }
                 Button("Save") {
-                    try? keychain.setString(copilotToken, account: "ai.copilot.token")
-                    copilotToken = ""
+                    let trimmed = copilotToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    do {
+                        try keychain.setString(trimmed, account: "ai.copilot.token")
+                        copilotToken = ""
+                        tokenError = nil
+                        onReload()
+                    } catch {
+                        tokenError = error.localizedDescription
+                    }
+                }
+                .disabled(copilotToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.blue, isProminent: !copilotToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                Button("Clear") {
+                    try? keychain.delete(account: "ai.copilot.token")
                     onReload()
                 }
-                .disabled(copilotToken.isEmpty)
-                .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.blue, isProminent: !copilotToken.isEmpty))
+                .buttonStyle(NotchPillButtonStyle())
+            }
+
+            if let tokenError {
+                Text(tokenError)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(NotchTheme.amber)
             }
         }
     }

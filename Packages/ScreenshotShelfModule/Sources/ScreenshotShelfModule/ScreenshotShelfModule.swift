@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 import NotchCoreKit
 import SwiftUI
 
@@ -34,9 +35,12 @@ public final class ScreenshotShelfModule: NotchTabProvider, ToastProvider {
     public private(set) var screenshots: [StagedScreenshot] = []
     public var onRequestCollapse: (() -> Void)?
 
-    @ObservationIgnored private var watchTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var watchTask: Task<Void, Never>?
     @ObservationIgnored private var knownPaths: Set<String> = []
-    @ObservationIgnored private var pinnedPanels: [String: NSPanel] = [:]
+    @ObservationIgnored private var dismissedPaths: Set<String> = []
+    @ObservationIgnored private nonisolated(unsafe) var pinnedPanels: [String: NSPanel] = [:]
+    @ObservationIgnored private nonisolated(unsafe) var panelCloseObservers: [String: NSObjectProtocol] = [:]
+    @ObservationIgnored private nonisolated(unsafe) var activeCaptureProcess: Process?
     @ObservationIgnored private var toastContinuation: AsyncStream<NotchToast>.Continuation?
     @ObservationIgnored public let toastStream: AsyncStream<NotchToast>
 
@@ -46,16 +50,34 @@ public final class ScreenshotShelfModule: NotchTabProvider, ToastProvider {
         self.toastContinuation = t.continuation
     }
 
+    deinit {
+        watchTask?.cancel()
+        if let proc = activeCaptureProcess, proc.isRunning {
+            proc.terminate()
+        }
+        for obs in panelCloseObservers.values {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        let panels = Array(pinnedPanels.values)
+        if !panels.isEmpty {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { panels.forEach { $0.close() } }
+            } else {
+                DispatchQueue.main.async { panels.forEach { $0.close() } }
+            }
+        }
+    }
+
     public func start() async {
         guard state != .running else { return }
         state = .running
-        scanFolder(emitToastForNew: false)
+        await scanFolderAsync(emitToastForNew: false)
 
         watchTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1.5))
+                try? await Task.sleep(for: .seconds(2.0))
                 guard !Task.isCancelled, let self else { break }
-                self.scanFolder(emitToastForNew: true)
+                await self.scanFolderAsync(emitToastForNew: true)
             }
         }
     }
@@ -63,6 +85,14 @@ public final class ScreenshotShelfModule: NotchTabProvider, ToastProvider {
     public func stop() async {
         watchTask?.cancel()
         watchTask = nil
+        if let proc = activeCaptureProcess, proc.isRunning {
+            proc.terminate()
+        }
+        activeCaptureProcess = nil
+        for obs in panelCloseObservers.values {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        panelCloseObservers.removeAll()
         for panel in pinnedPanels.values {
             panel.close()
         }
@@ -73,27 +103,33 @@ public final class ScreenshotShelfModule: NotchTabProvider, ToastProvider {
     public func captureInteractiveScreenshot() {
         NotificationCenter.default.post(name: .notchCoreRequestCollapse, object: nil)
         onRequestCollapse?()
-        let folder = screenshotDirectory()
+        let folder = Self.screenshotDirectory()
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd-HHmmss"
         let filename = "NotchCore-\(formatter.string(from: Date())).png"
         let targetURL = folder.appendingPathComponent(filename)
 
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.16) {
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.16) { [weak self] in
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
             proc.arguments = ["-i", "-x", targetURL.path]
-            try? proc.run()
-            proc.waitUntilExit()
-            if proc.terminationStatus == 0, FileManager.default.fileExists(atPath: targetURL.path) {
-                Task { @MainActor [weak self] in
-                    if let img = NSImage(contentsOf: targetURL) {
-                        let pb = NSPasteboard.general
-                        pb.clearContents()
-                        pb.writeObjects([img])
+            self?.activeCaptureProcess = proc
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                self?.activeCaptureProcess = nil
+                if proc.terminationStatus == 0, FileManager.default.fileExists(atPath: targetURL.path) {
+                    Task { @MainActor [weak self] in
+                        if let img = NSImage(contentsOf: targetURL) {
+                            let pb = NSPasteboard.general
+                            pb.clearContents()
+                            pb.writeObjects([img])
+                        }
+                        await self?.scanFolderAsync(emitToastForNew: true)
                     }
-                    self?.scanFolder(emitToastForNew: true)
                 }
+            } catch {
+                self?.activeCaptureProcess = nil
             }
         }
     }
@@ -129,6 +165,7 @@ public final class ScreenshotShelfModule: NotchTabProvider, ToastProvider {
             backing: .buffered,
             defer: false
         )
+        panel.isReleasedWhenClosed = false
         panel.title = item.url.lastPathComponent
         panel.level = .floating
         panel.isFloatingPanel = true
@@ -142,6 +179,20 @@ public final class ScreenshotShelfModule: NotchTabProvider, ToastProvider {
         panel.center()
         panel.orderFrontRegardless()
         pinnedPanels[item.id] = panel
+
+        let itemID = item.id
+        panelCloseObservers[itemID] = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: panel,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.pinnedPanels.removeValue(forKey: itemID)
+                if let obs = self?.panelCloseObservers.removeValue(forKey: itemID) {
+                    NotificationCenter.default.removeObserver(obs)
+                }
+            }
+        }
     }
 
     public func revealInFinder(_ item: StagedScreenshot) {
@@ -149,12 +200,15 @@ public final class ScreenshotShelfModule: NotchTabProvider, ToastProvider {
     }
 
     public func removeFromShelf(_ item: StagedScreenshot) {
+        dismissedPaths.insert(item.id)
         screenshots.removeAll { $0.id == item.id }
-        pinnedPanels[item.id]?.close()
-        pinnedPanels.removeValue(forKey: item.id)
+        if let obs = panelCloseObservers.removeValue(forKey: item.id) {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        pinnedPanels.removeValue(forKey: item.id)?.close()
     }
 
-    private func screenshotDirectory() -> URL {
+    private nonisolated static func screenshotDirectory() -> URL {
         if let defaults = UserDefaults(suiteName: "com.apple.screencapture"),
            let custom = defaults.string(forKey: "location") {
             let expanded = (custom as NSString).expandingTildeInPath
@@ -166,34 +220,43 @@ public final class ScreenshotShelfModule: NotchTabProvider, ToastProvider {
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop", isDirectory: true)
     }
 
-    private func scanFolder(emitToastForNew: Bool) {
-        let dir = screenshotDirectory()
-        guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: dir,
-            includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else { return }
+    private func scanFolderAsync(emitToastForNew: Bool) async {
+        let dismissed = dismissedPaths
+        let (sorted, allPresent) = await Task.detached(priority: .utility) { () -> ([StagedScreenshot], Set<String>) in
+            let dir = Self.screenshotDirectory()
+            guard let urls = try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else { return ([], []) }
 
-        let imageExts: Set<String> = ["png", "jpg", "jpeg", "heic"]
-        let matched = urls.filter { url in
-            let ext = url.pathExtension.lowercased()
-            guard imageExts.contains(ext) else { return false }
-            let name = url.lastPathComponent.lowercased()
-            return name.contains("screenshot")
-                || name.contains("captura")
-                || name.contains("screen shot")
-                || name.hasPrefix("notchcore-")
-        }
+            let imageExts: Set<String> = ["png", "jpg", "jpeg", "heic"]
+            let matched = urls.filter { url in
+                let ext = url.pathExtension.lowercased()
+                guard imageExts.contains(ext) else { return false }
+                let name = url.lastPathComponent.lowercased()
+                return name.contains("screenshot")
+                    || name.contains("captura")
+                    || name.contains("screen shot")
+                    || name.hasPrefix("notchcore-")
+            }
 
-        let sorted: [StagedScreenshot] = matched.compactMap { url in
-            let date = (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate)
-                ?? (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
-                ?? .distantPast
-            return StagedScreenshot(url: url, createdAt: date)
-        }
-        .sorted { $0.createdAt > $1.createdAt }
-        .prefix(16)
-        .map { $0 }
+            let allIDs = Set(matched.map(\.path))
+            let items: [StagedScreenshot] = matched.compactMap { url in
+                guard !dismissed.contains(url.path) else { return nil }
+                let date = (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate)
+                    ?? (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                    ?? .distantPast
+                return StagedScreenshot(url: url, createdAt: date)
+            }
+            .sorted { $0.createdAt > $1.createdAt }
+            .prefix(16)
+            .map { $0 }
+            return (items, allIDs)
+        }.value
+
+        // Drop dismissed paths for files that were later deleted from disk.
+        dismissedPaths = dismissedPaths.intersection(allPresent)
 
         let currentPaths = Set(sorted.map(\.id))
         if emitToastForNew, let newest = sorted.first, !knownPaths.contains(newest.id) {
@@ -207,7 +270,9 @@ public final class ScreenshotShelfModule: NotchTabProvider, ToastProvider {
             ))
         }
         knownPaths = currentPaths
-        screenshots = sorted
+        if screenshots != sorted {
+            screenshots = sorted
+        }
     }
 
     public func makeTabView() -> AnyView {
@@ -294,21 +359,57 @@ private struct ScreenshotShelfTabView: View {
     }
 }
 
+private final class ScreenshotThumbnailCache: @unchecked Sendable {
+    static let shared = ScreenshotThumbnailCache()
+    private let cache = NSCache<NSString, NSImage>()
+    private let dimsLock = NSLock()
+    private var dimsByPath: [String: String] = [:]
+
+    init() {
+        cache.countLimit = 48
+    }
+
+    func cached(for path: String) -> (NSImage, String)? {
+        guard let img = cache.object(forKey: path as NSString) else { return nil }
+        dimsLock.lock()
+        let dims = dimsByPath[path] ?? "PNG"
+        dimsLock.unlock()
+        return (img, dims)
+    }
+
+    func load(url: URL, maxPixelSize: CGFloat = 380) -> (NSImage, String)? {
+        if let existing = cached(for: url.path) { return existing }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        var dims = "PNG"
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let w = props[kCGImagePropertyPixelWidth] as? Int,
+           let h = props[kCGImagePropertyPixelHeight] as? Int {
+            dims = "\(w) × \(h)"
+        }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) else { return nil }
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        cache.setObject(image, forKey: url.path as NSString)
+        dimsLock.lock()
+        dimsByPath[url.path] = dims
+        dimsLock.unlock()
+        return (image, dims)
+    }
+}
+
 private struct ScreenshotCardView: View {
     @Environment(\.notchAppearance) private var appearance
     let item: StagedScreenshot
     let module: ScreenshotShelfModule
     @State private var isHovering = false
+    @State private var thumbnail: NSImage?
+    @State private var dimsText: String = "PNG"
 
     var body: some View {
-        let img = NSImage(contentsOf: item.url)
-        let dimsText: String = {
-            if let img {
-                return "\(Int(img.size.width)) × \(Int(img.size.height))"
-            }
-            return "PNG"
-        }()
-
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 5) {
                 Image(systemName: "photo")
@@ -328,7 +429,7 @@ private struct ScreenshotCardView: View {
             }
 
             Group {
-                if let img {
+                if let img = thumbnail {
                     Image(nsImage: img)
                         .resizable()
                         .scaledToFill()
@@ -390,5 +491,19 @@ private struct ScreenshotCardView: View {
         .scaleEffect(isHovering ? 1.015 : 1.0)
         .animation(.easeOut(duration: 0.14), value: isHovering)
         .onHover { isHovering = $0 }
+        .task(id: item.id) {
+            if let cached = ScreenshotThumbnailCache.shared.cached(for: item.url.path) {
+                thumbnail = cached.0
+                dimsText = cached.1
+                return
+            }
+            let url = item.url
+            if let loaded = await Task.detached(priority: .utility, operation: {
+                ScreenshotThumbnailCache.shared.load(url: url)
+            }).value {
+                thumbnail = loaded.0
+                dimsText = loaded.1
+            }
+        }
     }
 }

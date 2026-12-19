@@ -29,4 +29,15 @@ struct ProcessManagerModuleTests {
         #expect(byMem.first?.name == "Xcode")
         #expect(byMem.first?.formattedMemory == "1.0 GB")
     }
+
+    @Test("ProcessManagerModule refuses dangerous PIDs (<= 1 or self)")
+    @MainActor
+    func refusesDangerousPIDs() {
+        let module = ProcessManagerModule()
+        #expect(!module.killProcess(RunningProcessItem(pid: 0, name: "group", commandPath: "/bin/sh", cpuPercent: 0, memoryMB: 0, isGUIApp: false)))
+        #expect(!module.killProcess(RunningProcessItem(pid: -1, name: "all", commandPath: "/bin/sh", cpuPercent: 0, memoryMB: 0, isGUIApp: false)))
+        #expect(!module.killProcess(RunningProcessItem(pid: 1, name: "launchd", commandPath: "/sbin/launchd", cpuPercent: 0, memoryMB: 0, isGUIApp: false)))
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        #expect(!module.killProcess(RunningProcessItem(pid: selfPID, name: "self", commandPath: "/self", cpuPercent: 0, memoryMB: 0, isGUIApp: false)))
+    }
 }

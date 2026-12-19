@@ -33,10 +33,14 @@ public final class SystemStatsModule: HomeCardProvider {
     public private(set) var snapshot = SystemMetricsSnapshot()
     public private(set) var memoryHistory: [Double] = []
 
-    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var pollTask: Task<Void, Never>?
     @ObservationIgnored private var prevCPUTicks: (user: UInt32, system: UInt32, idle: UInt32, nice: UInt32)?
 
     public init() {}
+
+    deinit {
+        pollTask?.cancel()
+    }
 
     public func start() async {
         guard state != .running else { return }
@@ -54,12 +58,16 @@ public final class SystemStatsModule: HomeCardProvider {
     public func stop() async {
         pollTask?.cancel()
         pollTask = nil
+        prevCPUTicks = nil
         state = .stopped
     }
 
     private func sampleNow() {
-        let cpu = readCPUPercent()
-        let mem = readMemoryStats()
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
+
+        let cpu = readCPUPercent(host: host)
+        let mem = readMemoryStats(host: host)
         snapshot = SystemMetricsSnapshot(
             cpuPercent: cpu,
             memoryPercent: mem.percent,
@@ -72,12 +80,12 @@ public final class SystemStatsModule: HomeCardProvider {
         }
     }
 
-    private func readCPUPercent() -> Double {
+    private func readCPUPercent(host: host_t) -> Double {
         var info = host_cpu_load_info()
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size)
         let result = withUnsafeMutablePointer(to: &info) { ptr in
             ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
-                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, intPtr, &count)
+                host_statistics(host, HOST_CPU_LOAD_INFO, intPtr, &count)
             }
         }
         guard result == KERN_SUCCESS else { return snapshot.cpuPercent }
@@ -98,7 +106,7 @@ public final class SystemStatsModule: HomeCardProvider {
         return min(100, max(0, ((dUser + dSys + dNice) / total) * 100.0))
     }
 
-    private func readMemoryStats() -> (percent: Double, usedGB: Double, totalGB: Double) {
+    private func readMemoryStats(host: host_t) -> (percent: Double, usedGB: Double, totalGB: Double) {
         let totalBytes = Double(ProcessInfo.processInfo.physicalMemory)
         let totalGB = totalBytes / 1_073_741_824.0
 
@@ -106,15 +114,19 @@ public final class SystemStatsModule: HomeCardProvider {
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
         let result = withUnsafeMutablePointer(to: &vmStats) { ptr in
             ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, intPtr, &count)
+                host_statistics64(host, HOST_VM_INFO64, intPtr, &count)
             }
         }
         guard result == KERN_SUCCESS else { return (0, 0, totalGB) }
 
         var pageSize: vm_size_t = 0
-        host_page_size(mach_host_self(), &pageSize)
+        host_page_size(host, &pageSize)
         let page = Double(pageSize)
-        let usedBytes = Double(vmStats.active_count + vmStats.wire_count + vmStats.compressor_page_count) * page
+        let internalPages = UInt64(vmStats.internal_page_count)
+        let purgeablePages = UInt64(vmStats.purgeable_count)
+        let appPages = internalPages > purgeablePages ? (internalPages - purgeablePages) : 0
+        let usedPages = appPages + UInt64(vmStats.wire_count) + UInt64(vmStats.compressor_page_count)
+        let usedBytes = Double(usedPages) * page
         let usedGB = min(totalGB, usedBytes / 1_073_741_824.0)
         let pct = totalGB > 0 ? min(100, max(0, (usedGB / totalGB) * 100.0)) : 0
         return (pct, usedGB, totalGB)

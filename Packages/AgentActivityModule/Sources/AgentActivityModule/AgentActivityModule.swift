@@ -131,7 +131,8 @@ public enum AntigravityApprovalPolicy: String, CaseIterable, Identifiable, Senda
     public func requiresApproval(toolName: String, detail: String = "") -> Bool {
         let lower = toolName.lowercased()
         let isShell = lower == "run_command" || lower == "bash" || lower == "shell"
-        let isWrite = lower == "write_file" || lower == "edit_file" || lower == "replace_file_content"
+        let isWrite = lower == "write_file" || lower == "write_to_file" || lower == "edit_file"
+            || lower == "replace_file_content" || lower == "multi_replace_file_content" || lower == "apply_patch"
         switch self {
         case .monitorOnly:
             return false
@@ -230,7 +231,8 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     public private(set) var activeSourceName: String = "Antigravity"
     public private(set) var activeElapsedSeconds: Int = 0
     public private(set) var latestTurnCostUSD: Double = 0
-    public private(set) var pendingApproval: PendingAgentApproval?
+    public private(set) var pendingApprovals: [PendingAgentApproval] = []
+    public var pendingApproval: PendingAgentApproval? { pendingApprovals.first }
 
     private static let agyApprovalPolicyKey = "notchcore.agents.agyApprovalPolicyV2"
 
@@ -249,8 +251,9 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     private let ipcBroker: LocalIPCBroker
     private let userDefaults: UserDefaults
     private let pricingCatalog = ModelPricingCatalog.default
-    private var listenTask: Task<Void, Never>?
-    @ObservationIgnored private var activeTickerTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var listenTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var activeTickerTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var seedTask: Task<Void, Never>?
     @ObservationIgnored private var activeRunStartedAt: Date?
     @ObservationIgnored private var lastActivityHeartbeat: Date?
     @ObservationIgnored private var activeStalenessTimeoutSeconds: TimeInterval = 35
@@ -282,10 +285,28 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         self.toastContinuation = t.continuation
     }
 
+    deinit {
+        listenTask?.cancel()
+        activeTickerTask?.cancel()
+        seedTask?.cancel()
+    }
+
     public func start() async {
         guard state != .running else { return }
         state = .running
-        seedRecentAntigravitySessions()
+        seedTask?.cancel()
+        seedTask = Task { [weak self] in
+            let seeded = await Task.detached(priority: .utility) {
+                Self.loadRecentAntigravitySessions()
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            for session in seeded where !self.sessions.contains(where: { $0.id == session.id }) {
+                self.sessions.append(session)
+            }
+            if self.selectedSessionID == nil {
+                self.selectedSessionID = self.sessions.first?.id
+            }
+        }
         let events = await ipcBroker.events()
         listenTask = Task { [weak self] in
             guard let self else { return }
@@ -298,9 +319,17 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     public func stop() async {
         listenTask?.cancel()
         listenTask = nil
+        seedTask?.cancel()
+        seedTask = nil
         stopActiveTicker()
         activeTool = nil
-        pendingApproval = nil
+        pendingApprovals.removeAll()
+        for idx in sessions.indices {
+            sessions[idx].pendingApproval = nil
+            if sessions[idx].status == .waitingApproval || sessions[idx].status == .waitingForUser || sessions[idx].status == .running {
+                sessions[idx].status = .finished
+            }
+        }
         state = .stopped
         activitiesContinuation?.yield([])
         overlayContinuation?.yield(nil)
@@ -309,13 +338,18 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     public func handleBrokerEvent(_ brokerEvent: IPCBrokerEvent) async {
         switch brokerEvent {
         case .clientDisconnected(let cid):
-            if pendingApproval?.id == cid {
-                pendingApproval = nil
-                for idx in sessions.indices where sessions[idx].pendingApproval?.id == cid {
-                    sessions[idx].pendingApproval = nil
-                    sessions[idx].status = .running
+            let hadMatch = pendingApprovals.contains(where: { $0.id == cid })
+            pendingApprovals.removeAll { $0.id == cid }
+            for idx in sessions.indices where sessions[idx].pendingApproval?.id == cid {
+                sessions[idx].pendingApproval = nil
+                sessions[idx].status = .running
+            }
+            if hadMatch {
+                if let next = pendingApprovals.first {
+                    publishApprovalOverlay(next)
+                } else {
+                    overlayContinuation?.yield(nil)
                 }
-                overlayContinuation?.yield(nil)
                 publishActivities()
             }
         case .envelope(let env):
@@ -348,11 +382,8 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         let userPrompt = (rawJSON?["lastUserInput"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let detail = Self.extractDetail(from: rawJSON) ?? env.payload["raw"] ?? env.event
 
-        var turnCost = latestTurnCostUSD
-        if let transcriptPath = (rawJSON?["transcriptPath"] as? String) ?? (rawJSON?["transcript_path"] as? String) {
-            turnCost = Self.computeLatestTurnCost(transcriptPath: transcriptPath, catalog: pricingCatalog)
-            latestTurnCostUSD = turnCost
-        }
+        let turnCost = latestTurnCostUSD
+        let transcriptPath = (rawJSON?["transcriptPath"] as? String) ?? (rawJSON?["transcript_path"] as? String)
 
         // Handle Antigravity PreToolUse blocking contract strictly per official hooks.md
         if env.source == "antigravity" && env.event == "PreToolUse" {
@@ -360,6 +391,10 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
             let isQuestionTool = lowerTool == "ask_question"
 
             if isQuestionTool {
+                // Immediately allow first so Antigravity displays its interactive prompt without deadlocking
+                if env.mode == .request, let cid = env.correlationId {
+                    await sendAntigravityDecision("allow", reason: nil, correlationId: cid)
+                }
                 upsertSession(
                     id: conversationID,
                     source: "antigravity",
@@ -371,6 +406,9 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                     turnCostUSD: turnCost,
                     approval: nil
                 )
+                if !sessions.contains(where: { $0.id != conversationID && $0.status == .running }) {
+                    clearActiveActivity()
+                }
                 toastContinuation?.yield(NotchToast(
                     title: "Antigravity has a question",
                     subtitle: detail,
@@ -379,10 +417,6 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                     targetTabID: "ai",
                     duration: 5.0
                 ))
-                // Immediately allow so Antigravity displays its interactive prompt without deadlocking
-                if env.mode == .request, let cid = env.correlationId {
-                    await sendAntigravityDecision("allow", reason: nil, correlationId: cid)
-                }
                 publishActivities()
                 return
             }
@@ -397,7 +431,8 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                         detail: detail,
                         isQuestion: false
                     )
-                    pendingApproval = approval
+                    let wasEmpty = pendingApprovals.isEmpty
+                    pendingApprovals.append(approval)
                     upsertSession(
                         id: conversationID,
                         source: "antigravity",
@@ -409,7 +444,9 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                         turnCostUSD: turnCost,
                         approval: approval
                     )
-                    publishApprovalOverlay(approval)
+                    if wasEmpty {
+                        publishApprovalOverlay(approval)
+                    }
                     publishActivities()
                     return
                 } else {
@@ -427,7 +464,8 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                 detail: detail,
                 isQuestion: env.event == "AskUserQuestion"
             )
-            pendingApproval = approval
+            let wasEmpty = pendingApprovals.isEmpty
+            pendingApprovals.append(approval)
             upsertSession(
                 id: conversationID,
                 source: env.source,
@@ -439,9 +477,25 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                 turnCostUSD: turnCost,
                 approval: approval
             )
-            publishApprovalOverlay(approval)
+            if wasEmpty {
+                publishApprovalOverlay(approval)
+            }
             publishActivities()
             return
+        }
+
+        if let transcriptPath, env.event == "Stop" || env.event == "PostToolUse" {
+            let catalog = pricingCatalog
+            Task.detached(priority: .utility) { [weak self] in
+                let computed = Self.computeLatestTurnCost(transcriptPath: transcriptPath, catalog: catalog)
+                guard computed > 0 else { return }
+                await MainActor.run { [weak self] in
+                    self?.latestTurnCostUSD = computed
+                    if let idx = self?.sessions.firstIndex(where: { $0.id == conversationID }) {
+                        self?.sessions[idx].turnCostUSD = computed
+                    }
+                }
+            }
         }
 
         // Non-blocking lifecycle events (SessionStart, PreInvocation, PreToolUse(fast), PostToolUse, Stop, notify)
@@ -492,10 +546,8 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
             let title = Self.collapsedActivityTitle(source: env.source, projectName: projectName)
             beginActiveActivity(source: env.source, title: title, icon: Self.providerIcon(env.source), stalenessTimeout: 18)
         case "Stop", "notify":
-            clearActiveActivity()
             let reason = (rawJSON?["terminationReason"] as? String) ?? ""
             let isError = reason == "ERROR" || ((rawJSON?["error"] as? String)?.isEmpty == false)
-            let newStatus: AgentSessionStatus = isError ? .waitingForUser : .waitingForUser
             completeAllRunningSteps(sessionID: conversationID, failed: isError)
             upsertSession(
                 id: conversationID,
@@ -503,11 +555,14 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                 projectName: projectName,
                 title: userPrompt,
                 modelName: modelName,
-                status: newStatus,
+                status: .waitingForUser,
                 step: nil,
                 turnCostUSD: turnCost,
                 approval: nil
             )
+            if !sessions.contains(where: { $0.id != conversationID && $0.status == .running }) {
+                clearActiveActivity()
+            }
             toastContinuation?.yield(NotchToast(
                 title: "\(Self.providerLabel(env.source)) · \(projectName)",
                 subtitle: isError ? "Stopped with error — check session" : "Turn finished — waiting for your input",
@@ -534,9 +589,16 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         publishActivities()
     }
 
-    public func respondToApproval(allow: Bool, answerText: String? = nil) async {
-        guard let approval = pendingApproval else { return }
-        pendingApproval = nil
+    public func respondToApproval(id approvalID: String? = nil, allow: Bool, answerText: String? = nil) async {
+        let targetIndex: Int?
+        if let approvalID {
+            targetIndex = pendingApprovals.firstIndex(where: { $0.id == approvalID })
+        } else {
+            targetIndex = pendingApprovals.isEmpty ? nil : 0
+        }
+        guard let targetIndex else { return }
+        let approval = pendingApprovals.remove(at: targetIndex)
+
         for idx in sessions.indices where sessions[idx].pendingApproval?.id == approval.id {
             sessions[idx].pendingApproval = nil
             sessions[idx].status = allow ? .running : .waitingForUser
@@ -544,11 +606,15 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                 sessions[idx].steps[lastIdx].state = .failed
             }
         }
-        overlayContinuation?.yield(nil)
+        if let next = pendingApprovals.first {
+            publishApprovalOverlay(next)
+        } else {
+            overlayContinuation?.yield(nil)
+        }
         if allow {
             let friendly = Self.friendlyToolDisplay(toolName: approval.toolName, detail: approval.detail)
-            beginActiveActivity(source: approval.source, title: friendly.title, icon: friendly.icon, stalenessTimeout: 12)
-        } else {
+            beginActiveActivity(source: approval.source, title: friendly.title, icon: friendly.icon, stalenessTimeout: 120)
+        } else if pendingApprovals.isEmpty && !sessions.contains(where: { $0.status == .running }) {
             clearActiveActivity()
         }
         publishActivities()
@@ -681,8 +747,8 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         }
     }
 
-    /// Reads recent local documented Antigravity `transcript.jsonl` files so active sessions appear immediately on launch.
-    private func seedRecentAntigravitySessions() {
+    /// Reads recent local documented Antigravity `transcript.jsonl` tails off the main thread so active sessions appear on launch.
+    private nonisolated static func loadRecentAntigravitySessions() -> [AgentSession] {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let brainDirs = [
             home.appendingPathComponent(".gemini/antigravity-cli/brain"),
@@ -703,9 +769,9 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         }
 
         candidates.sort { $0.modDate > $1.modDate }
+        var loaded: [AgentSession] = []
         for item in candidates.prefix(3) {
-            guard !sessions.contains(where: { $0.id == item.id }),
-                  let content = try? String(contentsOf: item.url, encoding: .utf8) else { continue }
+            guard let content = readTailString(url: item.url, maxBytes: 65_536) else { continue }
             let lines = content.split(separator: "\n").suffix(40)
             var model: String?
             var lastPrompt: String?
@@ -730,7 +796,7 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
             }
 
             let isRecent = Date().timeIntervalSince(item.modDate) < 90
-            let session = AgentSession(
+            loaded.append(AgentSession(
                 id: item.id,
                 source: "antigravity",
                 projectName: "Antigravity",
@@ -740,12 +806,22 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                 steps: Array(steps.suffix(5)),
                 startedAt: item.modDate,
                 updatedAt: item.modDate
-            )
-            sessions.append(session)
+            ))
         }
-        if selectedSessionID == nil {
-            selectedSessionID = sessions.first?.id
+        return loaded
+    }
+
+    private nonisolated static func readTailString(url: URL, maxBytes: UInt64) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let endOffset = try? handle.seekToEnd() else { return nil }
+        let startOffset = endOffset > maxBytes ? (endOffset - maxBytes) : 0
+        try? handle.seek(toOffset: startOffset)
+        guard let data = try? handle.readToEnd(), !data.isEmpty else { return nil }
+        if startOffset > 0, let nl = data.firstIndex(of: UInt8(ascii: "\n")) {
+            return String(decoding: data[data.index(after: nl)...], as: UTF8.self)
         }
+        return String(decoding: data, as: UTF8.self)
     }
 
     private func beginActiveActivity(source: String, title: String, icon: String, stalenessTimeout: TimeInterval) {
@@ -874,7 +950,7 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
             requiresKeyFocus: approval.isQuestion
         ) { [weak self] in
             AnyView(AgentApprovalOverlayView(approval: approval) { allow, answer in
-                Task { await self?.respondToApproval(allow: allow, answerText: answer) }
+                Task { await self?.respondToApproval(id: approval.id, allow: allow, answerText: answer) }
             })
         }
         overlayContinuation?.yield(request)
@@ -978,8 +1054,8 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         return (json["lastUserInput"] as? String) ?? (json["message"] as? String)
     }
 
-    private static func computeLatestTurnCost(transcriptPath: String, catalog: ModelPricingCatalog) -> Double {
-        guard let content = try? String(contentsOfFile: transcriptPath, encoding: .utf8) else { return 0 }
+    private nonisolated static func computeLatestTurnCost(transcriptPath: String, catalog: ModelPricingCatalog) -> Double {
+        guard let content = readTailString(url: URL(fileURLWithPath: transcriptPath), maxBytes: 65_536) else { return 0 }
         let lines = content.split(separator: "\n").suffix(40)
         var total = 0.0
         for line in lines {
@@ -1100,11 +1176,11 @@ private struct AgentHomeCardView: View {
 
                     HStack(spacing: 7) {
                         Button("Deny") {
-                            Task { await module.respondToApproval(allow: false) }
+                            Task { await module.respondToApproval(id: approval.id, allow: false) }
                         }
                         .buttonStyle(NotchPillButtonStyle())
                         Button("Allow") {
-                            Task { await module.respondToApproval(allow: true) }
+                            Task { await module.respondToApproval(id: approval.id, allow: true) }
                         }
                         .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.mint, isProminent: true))
                         Spacer()
@@ -1158,14 +1234,15 @@ private struct AgentHomeCardView: View {
 private struct AgentTabSectionView: View {
     @Bindable var module: AgentActivityModule
     @State private var antigravityHooksInstalled = false
+    @State private var hookInstallError: String?
 
     private var hooksURL: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/config/hooks.json")
     }
 
-    private var hookBinaryPath: String {
+    private var hookBinaryPath: String? {
         let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/notchcore-hook").path
-        return FileManager.default.isExecutableFile(atPath: bundled) ? bundled : "notchcore-hook"
+        return FileManager.default.isExecutableFile(atPath: bundled) ? bundled : nil
     }
 
     private var selectedSession: AgentSession? {
@@ -1195,8 +1272,17 @@ private struct AgentTabSectionView: View {
                         .lineLimit(2)
                     Spacer()
                     Button("Connect Antigravity") {
-                        try? HookConfigInstaller.installAntigravityHooks(hooksURL: hooksURL, hookBinaryPath: hookBinaryPath)
-                        antigravityHooksInstalled = HookConfigInstaller.isAntigravityInstalled(hooksURL: hooksURL)
+                        guard let bin = hookBinaryPath else {
+                            hookInstallError = "Bundled notchcore-hook helper not found in app bundle."
+                            return
+                        }
+                        do {
+                            try HookConfigInstaller.installAntigravityHooks(hooksURL: hooksURL, hookBinaryPath: bin)
+                            antigravityHooksInstalled = HookConfigInstaller.isAntigravityInstalled(hooksURL: hooksURL)
+                            hookInstallError = nil
+                        } catch {
+                            hookInstallError = error.localizedDescription
+                        }
                     }
                     .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.mint, isProminent: true))
                 }
@@ -1320,12 +1406,12 @@ private struct AgentTabSectionView: View {
                                     .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
                                 Button("Deny") {
-                                    Task { await module.respondToApproval(allow: false) }
+                                    Task { await module.respondToApproval(id: approval.id, allow: false) }
                                 }
                                 .buttonStyle(NotchPillButtonStyle())
 
                                 Button("Allow") {
-                                    Task { await module.respondToApproval(allow: true) }
+                                    Task { await module.respondToApproval(id: approval.id, allow: true) }
                                 }
                                 .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.mint, isProminent: true))
                             }
@@ -1382,12 +1468,12 @@ private struct AgentSettingsSectionView: View {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/config.toml")
     }
 
-    private var hookBinaryPath: String {
+    private var hookBinaryPath: String? {
         let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/notchcore-hook").path
         if FileManager.default.isExecutableFile(atPath: bundled) {
             return bundled
         }
-        return "notchcore-hook"
+        return nil
     }
 
     var body: some View {
@@ -1409,8 +1495,13 @@ private struct AgentSettingsSectionView: View {
                         if antigravityInstalled {
                             try HookConfigInstaller.uninstallAntigravityHooks(hooksURL: antigravityHooksURL)
                         } else {
-                            try HookConfigInstaller.installAntigravityHooks(hooksURL: antigravityHooksURL, hookBinaryPath: hookBinaryPath)
+                            guard let bin = hookBinaryPath else {
+                                statusMessage = "Bundled notchcore-hook helper not found in app bundle."
+                                return
+                            }
+                            try HookConfigInstaller.installAntigravityHooks(hooksURL: antigravityHooksURL, hookBinaryPath: bin)
                         }
+                        statusMessage = nil
                         refresh()
                     } catch {
                         statusMessage = error.localizedDescription
@@ -1445,8 +1536,13 @@ private struct AgentSettingsSectionView: View {
                         if claudeInstalled {
                             try HookConfigInstaller.uninstallClaudeHooks(settingsURL: claudeSettingsURL)
                         } else {
-                            try HookConfigInstaller.installClaudeHooks(settingsURL: claudeSettingsURL, hookBinaryPath: hookBinaryPath)
+                            guard let bin = hookBinaryPath else {
+                                statusMessage = "Bundled notchcore-hook helper not found in app bundle."
+                                return
+                            }
+                            try HookConfigInstaller.installClaudeHooks(settingsURL: claudeSettingsURL, hookBinaryPath: bin)
                         }
+                        statusMessage = nil
                         refresh()
                     } catch {
                         statusMessage = error.localizedDescription
@@ -1465,8 +1561,13 @@ private struct AgentSettingsSectionView: View {
                         if codexInstalled {
                             try HookConfigInstaller.uninstallCodexHooks(configURL: codexConfigURL)
                         } else {
-                            try HookConfigInstaller.installCodexHooks(configURL: codexConfigURL, hookBinaryPath: hookBinaryPath)
+                            guard let bin = hookBinaryPath else {
+                                statusMessage = "Bundled notchcore-hook helper not found in app bundle."
+                                return
+                            }
+                            try HookConfigInstaller.installCodexHooks(configURL: codexConfigURL, hookBinaryPath: bin)
                         }
+                        statusMessage = nil
                         refresh()
                     } catch {
                         statusMessage = error.localizedDescription

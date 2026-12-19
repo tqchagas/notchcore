@@ -107,7 +107,7 @@ private struct CameraMirrorTabView: View {
 }
 
 private final class CameraPreviewNSView: NSView {
-    private let session = AVCaptureSession()
+    private nonisolated(unsafe) let session = AVCaptureSession()
     private let previewLayer = AVCaptureVideoPreviewLayer()
     private let queue = DispatchQueue(label: "com.notchcore.mirror.camera")
 
@@ -155,7 +155,7 @@ private final class CameraPreviewNSView: NSView {
         }
     }
 
-    func stopCapture() {
+    nonisolated func stopCapture() {
         let captureSession = session
         queue.async {
             if captureSession.isRunning {

@@ -22,18 +22,20 @@ public enum ZshHookInstaller {
         }
 
         content = removeBlock(from: content)
+        let quotedBin = "'" + hookBinaryPath.replacingOccurrences(of: "'", with: "'\\''") + "'"
         let block = """
         \(startMarker)
         _notchcore_preexec() {
           _notchcore_cmd="$1"
+          _notchcore_seq=$(( ${_notchcore_seq:-0} + 1 ))
           _notchcore_active=1
-          ("\(hookBinaryPath)" shell --event start --cmd "$_notchcore_cmd" --pid "$$" >/dev/null 2>&1 &)
+          (\(quotedBin) shell --event start --cmd "$_notchcore_cmd" --pid "$$" --seq "$_notchcore_seq" >/dev/null 2>&1 &)
         }
         _notchcore_precmd() {
           local rc=$?
           if [[ -n "$_notchcore_active" ]]; then
             unset _notchcore_active
-            ("\(hookBinaryPath)" shell --event end --cmd "$_notchcore_cmd" --exit "$rc" --pid "$$" >/dev/null 2>&1 &)
+            (\(quotedBin) shell --event end --cmd "$_notchcore_cmd" --exit "$rc" --pid "$$" --seq "$_notchcore_seq" >/dev/null 2>&1 &)
           fi
         }
         autoload -Uz add-zsh-hook

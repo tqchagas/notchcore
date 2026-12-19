@@ -93,5 +93,35 @@ struct AIUsageModuleTests {
         #expect(parsed?.secondaryLabel == "Gemini 7d")
         #expect(parsed?.extraBuckets.count == 2)
         #expect(parsed?.extraBuckets.first?.usedRatio == 1.0)
+        // Fractional-second ISO-8601 reset countdown parses cleanly
+        #expect(AntigravityUsageParser.formatResetCountdown("2026-12-19T00:33:45.123Z", now: now) == "2h 41m")
+    }
+
+    @Test("IncrementalJSONLTailer handles multi-byte UTF-8 split across chunk boundary")
+    func tailerMultiByteSplit() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("utf8.jsonl")
+        let fullLine = #"{"timestamp":"2026-12-18T14:00:00Z","note":"🚀","message":{"model":"claude-sonnet-4","usage":{"input_tokens":42,"output_tokens":8}}}"# + "\n"
+        let bytes = Data(fullLine.utf8)
+        // Split right in the middle of the 4-byte emoji UTF-8 sequence
+        let emojiStart = try #require(bytes.firstIndex(of: 0xF0))
+        let firstHalf = bytes[..<(emojiStart + 2)]
+        let secondHalf = bytes[(emojiStart + 2)...]
+
+        try firstHalf.write(to: fileURL)
+        let tailer = IncrementalJSONLTailer()
+        #expect(tailer.readNewRecords(from: fileURL).isEmpty)
+
+        let handle = try FileHandle(forWritingTo: fileURL)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: secondHalf)
+        try handle.close()
+
+        let parsed = tailer.readNewRecords(from: fileURL)
+        #expect(parsed.count == 1)
+        #expect(parsed.first?.inputTokens == 42)
     }
 }

@@ -63,8 +63,19 @@ public final class SettingsStore {
         didSet { defaults.set(autoCollapseOnOutsideClick, forKey: Keys.autoCollapseOnOutsideClick) }
     }
     public var maxVisibleLiveActivitySlots: Int {
-        didSet { defaults.set(maxVisibleLiveActivitySlots, forKey: Keys.maxVisibleLiveActivitySlots) }
+        didSet {
+            let clamped = max(1, maxVisibleLiveActivitySlots)
+            if maxVisibleLiveActivitySlots != clamped {
+                maxVisibleLiveActivitySlots = clamped
+                return
+            }
+            defaults.set(clamped, forKey: Keys.maxVisibleLiveActivitySlots)
+            onMaxVisibleSlotsChanged?(clamped)
+        }
     }
+    @ObservationIgnored public var onMaxVisibleSlotsChanged: ((Int) -> Void)?
+    private var moduleEnabledOverrides: [String: Bool] = [:]
+    private var moduleEnableRevision: Int = 0
     public var targetDisplayID: UInt32 {
         didSet { defaults.set(Int(targetDisplayID), forKey: Keys.targetDisplayID) }
     }
@@ -121,6 +132,10 @@ public final class SettingsStore {
     }
 
     public func isModuleEnabled(_ moduleID: String, defaultValue: Bool) -> Bool {
+        _ = moduleEnableRevision
+        if let cached = moduleEnabledOverrides[moduleID] {
+            return cached
+        }
         let key = "notchcore.module.\(moduleID).enabled"
         if defaults.object(forKey: key) == nil {
             return defaultValue
@@ -130,5 +145,7 @@ public final class SettingsStore {
 
     public func setModuleEnabled(_ moduleID: String, enabled: Bool) {
         defaults.set(enabled, forKey: "notchcore.module.\(moduleID).enabled")
+        moduleEnabledOverrides[moduleID] = enabled
+        moduleEnableRevision &+= 1
     }
 }

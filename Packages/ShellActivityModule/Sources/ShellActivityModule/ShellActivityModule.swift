@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import NotchCoreKit
 import SwiftUI
@@ -41,8 +42,9 @@ public final class ShellActivityModule: LiveActivityProvider, ToastProvider, Hom
     public private(set) var recentFinished: [ShellCommandRecord] = []
 
     private let ipcBroker: LocalIPCBroker
-    private var listenTask: Task<Void, Never>?
-    private var promotionTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private nonisolated(unsafe) var listenTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var tickerTask: Task<Void, Never>?
+    @ObservationIgnored private var completedSeqByPID: [String: Int] = [:]
     private var completionItem: LiveActivityItem?
 
     @ObservationIgnored private var activitiesContinuation: AsyncStream<[LiveActivityItem]>.Continuation?
@@ -58,6 +60,11 @@ public final class ShellActivityModule: LiveActivityProvider, ToastProvider, Hom
         let t = AsyncStream.makeStream(of: NotchToast.self)
         self.toastStream = t.stream
         self.toastContinuation = t.continuation
+    }
+
+    deinit {
+        listenTask?.cancel()
+        tickerTask?.cancel()
     }
 
     public func start() async {
@@ -77,9 +84,10 @@ public final class ShellActivityModule: LiveActivityProvider, ToastProvider, Hom
     public func stop() async {
         listenTask?.cancel()
         listenTask = nil
-        promotionTasks.values.forEach { $0.cancel() }
-        promotionTasks.removeAll()
+        tickerTask?.cancel()
+        tickerTask = nil
         activeCommands.removeAll()
+        completedSeqByPID.removeAll()
         completionItem = nil
         state = .stopped
         activitiesContinuation?.yield([])
@@ -98,22 +106,26 @@ public final class ShellActivityModule: LiveActivityProvider, ToastProvider, Hom
     public func handleEnvelope(_ env: IPCEnvelope, now: Date = Date()) async {
         let cmd = env.payload["cmd"] ?? ""
         let pid = env.payload["pid"] ?? "default"
+        let seq = env.payload["seq"].flatMap(Int.init)
         guard !cmd.isEmpty, !isIgnoredCommand(cmd) else { return }
 
         if env.event == "start" {
+            // Drop late-arriving `start` for a fast command whose `end` already completed.
+            if let seq, let lastDone = completedSeqByPID[pid], seq <= lastDone {
+                return
+            }
             let record = ShellCommandRecord(id: pid, command: cmd, startedAt: now)
             activeCommands[pid] = record
-            promotionTasks[pid]?.cancel()
-            let delayNs = UInt64(max(0.1, minimumDurationSeconds) * 1_000_000_000)
-            promotionTasks[pid] = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: delayNs)
-                guard !Task.isCancelled else { return }
-                self?.publishActivities(now: Date())
-            }
+            ensureTickerRunning()
         } else if env.event == "end" {
-            promotionTasks[pid]?.cancel()
-            promotionTasks.removeValue(forKey: pid)
+            if let seq {
+                completedSeqByPID[pid] = max(completedSeqByPID[pid] ?? 0, seq)
+            }
             guard var record = activeCommands.removeValue(forKey: pid) else { return }
+            if activeCommands.isEmpty {
+                tickerTask?.cancel()
+                tickerTask = nil
+            }
             let duration = now.timeIntervalSince(record.startedAt)
             let exitCode = Int(env.payload["exit"] ?? "0") ?? 0
             record.endedAt = now
@@ -146,6 +158,29 @@ public final class ShellActivityModule: LiveActivityProvider, ToastProvider, Hom
                 )
             }
             publishActivities(now: now)
+        }
+    }
+
+    private func ensureTickerRunning() {
+        guard tickerTask == nil else { return }
+        tickerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { break }
+                // Prune zombie entries whose parent shell tab exited via SIGHUP without precmd.
+                let deadPIDs = self.activeCommands.keys.filter { key in
+                    guard let pidNum = Int32(key), pidNum > 1 else { return false }
+                    return Darwin.kill(pidNum, 0) == -1 && errno == ESRCH
+                }
+                for dead in deadPIDs {
+                    self.activeCommands.removeValue(forKey: dead)
+                }
+                self.publishActivities(now: Date())
+                if self.activeCommands.isEmpty {
+                    self.tickerTask = nil
+                    break
+                }
+            }
         }
     }
 
@@ -218,12 +253,12 @@ private struct ShellSettingsSectionView: View {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".zshrc")
     }
 
-    private var hookBinaryPath: String {
+    private var hookBinaryPath: String? {
         let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/notchcore-hook").path
         if FileManager.default.isExecutableFile(atPath: bundled) {
             return bundled
         }
-        return "notchcore-hook"
+        return nil
     }
 
     var body: some View {
@@ -240,8 +275,13 @@ private struct ShellSettingsSectionView: View {
                         if installed {
                             try ZshHookInstaller.uninstall(zshrcURL: zshrcURL)
                         } else {
-                            try ZshHookInstaller.install(zshrcURL: zshrcURL, hookBinaryPath: hookBinaryPath)
+                            guard let bin = hookBinaryPath else {
+                                errorMessage = "Bundled notchcore-hook helper not found in app bundle."
+                                return
+                            }
+                            try ZshHookInstaller.install(zshrcURL: zshrcURL, hookBinaryPath: bin)
                         }
+                        errorMessage = nil
                         installed = ZshHookInstaller.isInstalled(zshrcURL: zshrcURL)
                     } catch {
                         errorMessage = error.localizedDescription

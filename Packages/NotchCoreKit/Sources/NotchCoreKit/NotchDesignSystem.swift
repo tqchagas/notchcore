@@ -248,7 +248,7 @@ public struct NotchCapsuleBar: View {
             let w = max(1, geo.size.width)
             let fillW = max(value > 0.005 ? height : 0, w * CGFloat(value))
 
-            ZStack(alignment: .leading) {
+            let bar = ZStack(alignment: .leading) {
                 Capsule()
                     .fill(Color.white.opacity(0.14))
                 Capsule()
@@ -264,15 +264,20 @@ public struct NotchCapsuleBar: View {
             }
             .frame(height: isHovering && onScrub != nil ? height + 2 : height)
             .frame(maxHeight: .infinity, alignment: .center)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { drag in
-                        guard let onScrub else { return }
-                        let ratio = min(1, max(0, Double(drag.location.x / w)))
-                        onScrub(ratio)
-                    }
-            )
+
+            if let onScrub {
+                bar
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { drag in
+                                let ratio = min(1, max(0, Double(drag.location.x / w)))
+                                onScrub(ratio)
+                            }
+                    )
+            } else {
+                bar
+            }
         }
         .frame(height: max(height + 6, 12))
         .onHover { hovering in

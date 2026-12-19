@@ -75,11 +75,14 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
     private var artworkData: Data?
     private var isHiddenFromPillDueToPause: Bool = false
 
-    @ObservationIgnored private var spotifyObserver: NSObjectProtocol?
-    @ObservationIgnored private var musicObserver: NSObjectProtocol?
-    @ObservationIgnored private var terminateObserver: NSObjectProtocol?
-    @ObservationIgnored private var progressTask: Task<Void, Never>?
-    @ObservationIgnored private var pausedHideTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var spotifyObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var musicObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var terminateObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var progressTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var pausedHideTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var artworkTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var seekDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var volumeDebounceTask: Task<Void, Never>?
     @ObservationIgnored private let scriptQueue = DispatchQueue(label: "com.notchcore.nowplaying.applescript", qos: .userInitiated)
 
     @ObservationIgnored private var activitiesContinuation: AsyncStream<[LiveActivityItem]>.Continuation?
@@ -92,6 +95,18 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
         if UserDefaults.standard.object(forKey: "notchcore.nowplaying.pausedHideDelay") != nil {
             self.pausedHideDelaySeconds = UserDefaults.standard.integer(forKey: "notchcore.nowplaying.pausedHideDelay")
         }
+    }
+
+    deinit {
+        let center = DistributedNotificationCenter.default()
+        if let spotifyObserver { center.removeObserver(spotifyObserver) }
+        if let musicObserver { center.removeObserver(musicObserver) }
+        if let terminateObserver { NSWorkspace.shared.notificationCenter.removeObserver(terminateObserver) }
+        progressTask?.cancel()
+        pausedHideTask?.cancel()
+        artworkTask?.cancel()
+        seekDebounceTask?.cancel()
+        volumeDebounceTask?.cancel()
     }
 
     public func start() async {
@@ -159,8 +174,15 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
         progressTask = nil
         pausedHideTask?.cancel()
         pausedHideTask = nil
+        artworkTask?.cancel()
+        artworkTask = nil
+        seekDebounceTask?.cancel()
+        seekDebounceTask = nil
+        volumeDebounceTask?.cancel()
+        volumeDebounceTask = nil
         currentTrack = nil
         artworkImage = nil
+        artworkData = nil
         isHiddenFromPillDueToPause = false
         state = .stopped
         activitiesContinuation?.yield([])
@@ -233,15 +255,28 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
     }
 
     public func seek(to seconds: Double) {
-        guard let player = currentTrack?.player else { return }
-        currentTrack?.position = seconds
-        runAppleScript(for: player, command: "set player position to \(seconds)")
+        guard let track = currentTrack, seconds.isFinite else { return }
+        let clamped = min(max(0, seconds), max(0, track.duration))
+        currentTrack?.position = clamped
+        let player = track.player
+        seekDebounceTask?.cancel()
+        seekDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
+            self?.runAppleScript(for: player, command: String(format: "set player position to %.2f", clamped))
+        }
     }
 
     public func setAppVolume(_ volume: Double) {
-        guard let player = currentTrack?.player else { return }
-        currentTrack?.appVolume = volume
-        runAppleScript(for: player, command: "set sound volume to \(Int(volume))")
+        guard let player = currentTrack?.player, volume.isFinite else { return }
+        let clamped = min(100, max(0, volume))
+        currentTrack?.appVolume = clamped
+        volumeDebounceTask?.cancel()
+        volumeDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(90))
+            guard !Task.isCancelled else { return }
+            self?.runAppleScript(for: player, command: "set sound volume to \(Int(round(clamped)))")
+        }
     }
 
     public func toggleShuffle() {
@@ -262,26 +297,46 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
         runAppleScript(for: .appleMusic, command: "set favorited of current track to \(next)")
     }
 
+    private func clearTrackState() {
+        progressTask?.cancel()
+        progressTask = nil
+        pausedHideTask?.cancel()
+        pausedHideTask = nil
+        artworkTask?.cancel()
+        artworkTask = nil
+        currentTrack = nil
+        artworkImage = nil
+        artworkData = nil
+        isHiddenFromPillDueToPause = false
+        publishLiveActivity()
+    }
+
     private func handleSpotifyFields(stateStr: String, title: String, artist: String, album: String, durationMs: Double, pos: Double, artStr: String?) {
         if stateStr == "Stopped" {
-            currentTrack = nil
-            publishLiveActivity()
+            clearTrackState()
             return
         }
         let artURL = artStr.flatMap(URL.init(string:))
+        let prev = currentTrack?.player == .spotify ? currentTrack : nil
+        let sameArt = prev?.artworkURL == artURL
 
         currentTrack = NowPlayingTrack(
             player: .spotify,
             title: title,
             artist: artist,
             album: album,
-            duration: durationMs / 1000.0,
-            position: pos,
+            duration: max(0, durationMs / 1000.0),
+            position: max(0, pos),
             isPlaying: stateStr == "Playing",
+            isShuffled: prev?.isShuffled ?? false,
+            isFavorited: false,
+            appVolume: prev?.appVolume ?? 80,
             artworkURL: artURL
         )
         isHiddenFromPillDueToPause = false
-        loadArtwork(url: artURL)
+        if !sameArt {
+            loadArtwork(url: artURL)
+        }
         syncProgressTimer()
         schedulePausedRetractIfNeeded()
         publishLiveActivity()
@@ -289,9 +344,16 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
 
     private func handleMusicFields(stateStr: String, title: String, artist: String, album: String, totalTimeMs: Double) {
         if stateStr == "Stopped" {
-            currentTrack = nil
-            publishLiveActivity()
+            clearTrackState()
             return
+        }
+        let prev = currentTrack?.player == .appleMusic ? currentTrack : nil
+        let sameTrack = prev?.title == title && prev?.artist == artist
+        if currentTrack?.player != .appleMusic {
+            artworkTask?.cancel()
+            artworkTask = nil
+            artworkImage = nil
+            artworkData = nil
         }
 
         currentTrack = NowPlayingTrack(
@@ -299,9 +361,12 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
             title: title,
             artist: artist,
             album: album,
-            duration: totalTimeMs / 1000.0,
-            position: 0,
-            isPlaying: stateStr == "Playing"
+            duration: max(0, totalTimeMs / 1000.0),
+            position: sameTrack ? (prev?.position ?? 0) : 0,
+            isPlaying: stateStr == "Playing",
+            isShuffled: prev?.isShuffled ?? false,
+            isFavorited: sameTrack ? (prev?.isFavorited ?? false) : false,
+            appVolume: prev?.appVolume ?? 80
         )
         isHiddenFromPillDueToPause = false
         syncProgressTimer()
@@ -313,83 +378,68 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
         // Lightweight check only if Spotify or Music is already running
         let running = NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)
         if running.contains("com.spotify.client") {
-            querySpotifyState()
+            queryPlayerState(player: .spotify)
         } else if running.contains("com.apple.Music") {
-            queryMusicState()
+            queryPlayerState(player: .appleMusic)
         }
     }
 
-    private func querySpotifyState() {
+    private func queryPlayerState(player: MediaPlayerKind) {
+        // Return a structured AppleScript list (locale-independent doubles, immune to title delimiter collisions).
         let script = """
-        tell application "Spotify"
+        tell application "\(player.rawValue)"
             if player state is not stopped then
-                return (name of current track) & "||" & (artist of current track) & "||" & (duration of current track) & "||" & (player position) & "||" & (player state as string) & "||" & (sound volume)
+                return {name of current track, artist of current track, duration of current track, player position, player state as string, sound volume}
             end if
         end tell
         """
-        executeAppleScript(script) { [weak self] output in
-            guard let output else { return }
-            let parts = output.components(separatedBy: "||")
-            guard parts.count >= 6 else { return }
-            Task { @MainActor in
-                self?.currentTrack = NowPlayingTrack(
-                    player: .spotify,
-                    title: parts[0],
-                    artist: parts[1],
-                    duration: (Double(parts[2]) ?? 0) / 1000.0,
-                    position: Double(parts[3]) ?? 0,
-                    isPlaying: parts[4].lowercased() == "playing",
-                    appVolume: Double(parts[5]) ?? 80
-                )
-                self?.syncProgressTimer()
-                self?.schedulePausedRetractIfNeeded()
-                self?.publishLiveActivity()
-            }
-        }
-    }
+        scriptQueue.async { [weak self] in
+            var error: NSDictionary?
+            let compiled = NSAppleScript(source: script)
+            guard let desc = compiled?.executeAndReturnError(&error),
+                  desc.numberOfItems >= 6 else { return }
+            let title = desc.atIndex(1)?.stringValue ?? "Unknown"
+            let artist = desc.atIndex(2)?.stringValue ?? ""
+            let rawDuration = desc.atIndex(3)?.doubleValue ?? 0
+            let duration = player == .spotify ? (rawDuration / 1000.0) : rawDuration
+            let position = desc.atIndex(4)?.doubleValue ?? 0
+            let stateStr = desc.atIndex(5)?.stringValue ?? ""
+            let vol = Double(desc.atIndex(6)?.int32Value ?? 80)
 
-    private func queryMusicState() {
-        let script = """
-        tell application "Music"
-            if player state is not stopped then
-                return (name of current track) & "||" & (artist of current track) & "||" & (duration of current track) & "||" & (player position) & "||" & (player state as string) & "||" & (sound volume)
-            end if
-        end tell
-        """
-        executeAppleScript(script) { [weak self] output in
-            guard let output else { return }
-            let parts = output.components(separatedBy: "||")
-            guard parts.count >= 6 else { return }
-            Task { @MainActor in
-                self?.currentTrack = NowPlayingTrack(
-                    player: .appleMusic,
-                    title: parts[0],
-                    artist: parts[1],
-                    duration: Double(parts[2]) ?? 0,
-                    position: Double(parts[3]) ?? 0,
-                    isPlaying: parts[4].lowercased() == "playing",
-                    appVolume: Double(parts[5]) ?? 80
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.currentTrack = NowPlayingTrack(
+                    player: player,
+                    title: title,
+                    artist: artist,
+                    duration: max(0, duration),
+                    position: max(0, position),
+                    isPlaying: stateStr.lowercased() == "playing",
+                    appVolume: min(100, max(0, vol))
                 )
-                self?.syncProgressTimer()
-                self?.schedulePausedRetractIfNeeded()
-                self?.publishLiveActivity()
+                self.syncProgressTimer()
+                self.schedulePausedRetractIfNeeded()
+                self.publishLiveActivity()
             }
         }
     }
 
     private func loadArtwork(url: URL?) {
+        artworkTask?.cancel()
+        artworkTask = nil
         guard let url else {
             artworkImage = nil
             artworkData = nil
             return
         }
-        Task {
-            if let (data, _) = try? await URLSession.shared.data(from: url),
-               let img = NSImage(data: data) {
-                self.artworkImage = img
-                self.artworkData = data
-                self.publishLiveActivity()
-            }
+        artworkTask = Task { [weak self] in
+            guard let (data, _) = try? await URLSession.shared.data(from: url),
+                  !Task.isCancelled,
+                  let img = NSImage(data: data) else { return }
+            guard let self, self.currentTrack?.artworkURL == url else { return }
+            self.artworkImage = img
+            self.artworkData = data
+            self.publishLiveActivity()
         }
     }
 

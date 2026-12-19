@@ -3,18 +3,33 @@ import Foundation
 @MainActor
 @Observable
 public final class LiveActivityCoordinator {
-    public var maxVisibleSlots: Int
+    public var maxVisibleSlots: Int {
+        didSet {
+            let clamped = max(1, maxVisibleSlots)
+            if maxVisibleSlots != clamped {
+                maxVisibleSlots = clamped
+                return
+            }
+            recompute(now: Date())
+        }
+    }
     private var itemsByModule: [String: [LiveActivityItem]] = [:]
     private var overlaysByModule: [String: OverlayRequest] = [:]
 
     public private(set) var visibleActivities: [LiveActivityItem] = []
     public private(set) var activeOverlay: OverlayRequest?
     public private(set) var activeToast: NotchToast?
-    private var toastDismissTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var toastDismissTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var expirationTask: Task<Void, Never>?
     private var isToastHovered: Bool = false
 
     public init(maxVisibleSlots: Int = 3) {
         self.maxVisibleSlots = max(1, maxVisibleSlots)
+    }
+
+    deinit {
+        toastDismissTask?.cancel()
+        expirationTask?.cancel()
     }
 
     public func presentToast(_ toast: NotchToast) {
@@ -82,6 +97,8 @@ public final class LiveActivityCoordinator {
         }
         if changed {
             recompute(now: now)
+        } else {
+            scheduleNextExpiration(now: now)
         }
     }
 
@@ -111,6 +128,24 @@ public final class LiveActivityCoordinator {
         }
 
         visibleActivities = Array(sorted.prefix(maxVisibleSlots))
+        scheduleNextExpiration(now: now)
+    }
+
+    private func scheduleNextExpiration(now: Date) {
+        expirationTask?.cancel()
+        expirationTask = nil
+        let earliest = itemsByModule.values
+            .flatMap { $0 }
+            .compactMap(\.expiresAt)
+            .filter { $0 > now }
+            .min()
+        guard let earliest else { return }
+        let delay = max(0.05, earliest.timeIntervalSince(now) + 0.05)
+        expirationTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.pruneExpired(now: Date())
+        }
     }
 
     private func recomputeOverlay() {

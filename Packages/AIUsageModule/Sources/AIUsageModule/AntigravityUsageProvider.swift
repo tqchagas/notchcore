@@ -112,9 +112,19 @@ public enum AntigravityUsageParser: Sendable {
         return min(1.0, max(0.0, 1.0 - rem))
     }
 
-    public static func formatResetCountdown(_ isoString: String?, now: Date) -> String? {
+    public static func parseISO8601Date(_ isoString: String?) -> Date? {
         guard let isoString, !isoString.isEmpty else { return nil }
-        guard let resetDate = (try? Date(isoString, strategy: .iso8601)) else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = fractional.date(from: isoString) { return d }
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        if let d = standard.date(from: isoString) { return d }
+        return try? Date(isoString, strategy: .iso8601)
+    }
+
+    public static func formatResetCountdown(_ isoString: String?, now: Date) -> String? {
+        guard let resetDate = parseISO8601Date(isoString) else { return nil }
         let seconds = Int(resetDate.timeIntervalSince(now))
         if seconds <= 0 { return "now" }
         let days = seconds / 86_400
@@ -159,7 +169,7 @@ public enum AntigravityUsageParser: Sendable {
                           let lineData = line.data(using: .utf8),
                           let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else { continue }
                     if let created = obj["created_at"] as? String,
-                       let ts = try? Date(created, strategy: .iso8601),
+                       let ts = parseISO8601Date(created),
                        ts < startOfDay {
                         continue
                     }
@@ -264,7 +274,22 @@ public final class AntigravityUsageProvider: AIUsageProvider {
         }
 
         if let cached = lastSnapshot {
-            return cached
+            return AIProviderSnapshot(
+                id: cached.id,
+                displayName: cached.displayName,
+                iconSystemName: cached.iconSystemName,
+                planBadge: cached.planBadge,
+                windowUsedRatio: cached.windowUsedRatio,
+                windowLabel: cached.windowLabel,
+                resetCountdownText: cached.resetCountdownText,
+                secondaryWindowUsedRatio: cached.secondaryWindowUsedRatio,
+                secondaryWindowLabel: cached.secondaryWindowLabel,
+                secondaryResetCountdownText: cached.secondaryResetCountdownText,
+                extraBuckets: cached.extraBuckets,
+                tokensToday: tokensToday,
+                costTodayUSD: cached.costTodayUSD,
+                statusNote: cached.statusNote
+            )
         }
 
         return AIProviderSnapshot(
@@ -311,35 +336,54 @@ public final class AntigravityUsageProvider: AIUsageProvider {
                 proc.environment = env
 
                 let stdout = Pipe()
-                let stderr = Pipe()
                 proc.standardOutput = stdout
-                proc.standardError = stderr
+                proc.standardError = FileHandle.nullDevice
+
+                let resumeLock = NSLock()
+                var resumed = false
+                func resumeOnce(_ value: Data?) {
+                    resumeLock.lock()
+                    guard !resumed else {
+                        resumeLock.unlock()
+                        return
+                    }
+                    resumed = true
+                    resumeLock.unlock()
+                    continuation.resume(returning: value)
+                }
 
                 let timeoutWork = DispatchWorkItem {
                     if proc.isRunning {
+                        let pid = proc.processIdentifier
                         proc.terminate()
+                        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) {
+                            if proc.isRunning && pid > 1 {
+                                Darwin.kill(pid, SIGKILL)
+                            }
+                        }
                     }
+                    resumeOnce(nil)
                 }
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 18, execute: timeoutWork)
 
                 do {
                     try proc.run()
-                    let data = stdout.fileHandleForReading.readDataToEndOfFile()
+                    let data = (try? stdout.fileHandleForReading.readToEnd()) ?? Data()
+                    try? stdout.fileHandleForReading.close()
                     proc.waitUntilExit()
                     timeoutWork.cancel()
                     if proc.terminationStatus == 0, !data.isEmpty {
-                        // Extract JSON object in case any ANSI spinner characters preceded it
                         if let start = data.firstIndex(of: UInt8(ascii: "{")) {
-                            continuation.resume(returning: Data(data[start...]))
+                            resumeOnce(Data(data[start...]))
                             return
                         }
-                        continuation.resume(returning: data)
+                        resumeOnce(data)
                         return
                     }
                 } catch {
                     timeoutWork.cancel()
                 }
-                continuation.resume(returning: nil)
+                resumeOnce(nil)
             }
         }
     }

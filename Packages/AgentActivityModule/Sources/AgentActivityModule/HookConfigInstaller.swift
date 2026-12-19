@@ -38,18 +38,21 @@ public enum HookConfigInstaller {
         }
 
         var hooks = (root["hooks"] as? [String: Any]) ?? [:]
+        let toolScopedEvents: Set<String> = ["PreToolUse", "PostToolUse", "PermissionRequest"]
         for event in claudeEvents {
-            var entries = (hooks[event] as? [[String: Any]]) ?? []
-            entries.removeAll { entryContainsNotchCore($0) }
-            entries.append([
-                "matcher": "*",
+            var entries = Self.removingNotchCoreHooks(from: (hooks[event] as? [[String: Any]]) ?? [])
+            var entry: [String: Any] = [
                 "hooks": [
                     [
                         "type": "command",
                         "command": "\(quoted(hookBinaryPath)) claude --event \(event)"
                     ]
                 ]
-            ])
+            ]
+            if toolScopedEvents.contains(event) {
+                entry["matcher"] = ".*"
+            }
+            entries.append(entry)
             hooks[event] = entries
         }
 
@@ -67,8 +70,8 @@ public enum HookConfigInstaller {
         }
 
         for (event, rawValue) in hooks {
-            guard var entries = rawValue as? [[String: Any]] else { continue }
-            entries.removeAll { entryContainsNotchCore($0) }
+            guard let existingEntries = rawValue as? [[String: Any]] else { continue }
+            let entries = Self.removingNotchCoreHooks(from: existingEntries)
             if entries.isEmpty {
                 hooks.removeValue(forKey: event)
             } else {
@@ -109,8 +112,8 @@ public enum HookConfigInstaller {
         \(codexEndMarker)
         """
 
-        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        let updated = trimmed.isEmpty ? block + "\n" : trimmed + "\n\n" + block + "\n"
+        // Insert at TOML root scope (before the first [table] section) so Codex parses `notify` at top level.
+        let updated = insertCodexBlockAtRoot(block, into: content)
         try updated.write(to: configURL, atomically: true, encoding: .utf8)
     }
 
@@ -220,6 +223,41 @@ public enum HookConfigInstaller {
         return mutable.trimmingCharacters(in: .whitespacesAndNewlines) + (mutable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "\n")
     }
 
+    private static func insertCodexBlockAtRoot(_ block: String, into content: String) -> String {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return block + "\n" }
+
+        let lines = content.components(separatedBy: "\n")
+        if let firstTableIndex = lines.firstIndex(where: { line in
+            let t = line.trimmingCharacters(in: .whitespaces)
+            return t.hasPrefix("[") && !t.hasPrefix("#")
+        }) {
+            let before = lines[..<firstTableIndex].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            let after = lines[firstTableIndex...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if before.isEmpty {
+                return block + "\n\n" + after + "\n"
+            }
+            return before + "\n\n" + block + "\n\n" + after + "\n"
+        }
+        return trimmed + "\n\n" + block + "\n"
+    }
+
+    private static func removingNotchCoreHooks(from entries: [[String: Any]]) -> [[String: Any]] {
+        var result: [[String: Any]] = []
+        for var entry in entries {
+            if let subHooks = entry["hooks"] as? [[String: Any]] {
+                let kept = subHooks.filter { ($0["command"] as? String)?.contains(claudeMarker) != true }
+                if !kept.isEmpty {
+                    entry["hooks"] = kept
+                    result.append(entry)
+                }
+            } else if (entry["command"] as? String)?.contains(claudeMarker) != true {
+                result.append(entry)
+            }
+        }
+        return result
+    }
+
     private static func containsNotchCoreHook(in entries: [[String: Any]]) -> Bool {
         entries.contains { entryContainsNotchCore($0) }
     }
@@ -239,10 +277,12 @@ public enum HookConfigInstaller {
     }
 
     private static func quoted(_ path: String) -> String {
-        if path.contains(" ") {
-            return "\"\(path)\""
+        let safeCharset = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-@:+")
+        if path.unicodeScalars.allSatisfy({ safeCharset.contains($0) }) && !path.isEmpty {
+            return path
         }
-        return path
+        let escaped = path.replacingOccurrences(of: "'", with: "'\\''")
+        return "'\(escaped)'"
     }
 
     private static func tomlString(_ value: String) -> String {

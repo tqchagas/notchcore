@@ -20,14 +20,17 @@ public final class NotchPanel: NSPanel {
 public final class NotchWindowController: NSObject {
     public let viewModel: NotchShellViewModel
     private var panel: NotchPanel?
-    private var outsideClickMonitor: Any?
-    private var keyMonitor: Any?
-    private var screenObserver: NSObjectProtocol?
-    private var collapseObserver: NSObjectProtocol?
-    private var appActivateObserver: NSObjectProtocol?
-    private var hotKeyRefs: [EventHotKeyRef] = []
-    private var hotKeyHandler: EventHandlerRef?
-    private var shrinkFrameTask: Task<Void, Never>?
+    private nonisolated(unsafe) var outsideClickMonitor: Any?
+    private nonisolated(unsafe) var keyMonitor: Any?
+    private nonisolated(unsafe) var screenObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var collapseObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var appActivateObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var wakeObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var screensWakeObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var hotKeyRefs: [EventHotKeyRef] = []
+    private nonisolated(unsafe) var hotKeyHandler: EventHandlerRef?
+    private nonisolated(unsafe) var shrinkFrameTask: Task<Void, Never>?
+    private var pendingShrinkTarget: NSRect?
 
     public static let shadowHorizontalPadding: CGFloat = 24
     public static let shadowBottomPadding: CGFloat = 24
@@ -38,16 +41,51 @@ public final class NotchWindowController: NSObject {
         super.init()
     }
 
+    deinit {
+        shrinkFrameTask?.cancel()
+        for ref in hotKeyRefs {
+            UnregisterEventHotKey(ref)
+        }
+        if let handler = hotKeyHandler {
+            RemoveEventHandler(handler)
+        }
+        if let outsideClickMonitor {
+            NSEvent.removeMonitor(outsideClickMonitor)
+        }
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+        }
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+        }
+        if let collapseObserver {
+            NotificationCenter.default.removeObserver(collapseObserver)
+        }
+        if let appActivateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(appActivateObserver)
+        }
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+        }
+        if let screensWakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(screensWakeObserver)
+        }
+    }
+
     public func show() {
         if panel == nil {
             createPanel()
         }
+        syncPanelProperties(activateApp: false)
         updateWindowFrame(animated: false)
         panel?.orderFrontRegardless()
         installMonitors()
     }
 
     public func close() {
+        shrinkFrameTask?.cancel()
+        shrinkFrameTask = nil
+        pendingShrinkTarget = nil
         removeMonitors()
         panel?.close()
         panel = nil
@@ -61,18 +99,23 @@ public final class NotchWindowController: NSObject {
             }
         }
         if let tabID {
-            viewModel.selectedTabID = tabID
+            viewModel.selectedTabID = viewModel.isTabAvailable(tabID) ? tabID : "home"
         }
         viewModel.presentation = .expanded
-        syncPanelProperties()
+        syncPanelProperties(activateApp: true)
         updateWindowFrame(animated: true)
     }
 
-    public func collapse(immediate: Bool = false) {
+    public func collapse(immediate: Bool = false, restorePreviousApp: Bool = false) {
         viewModel.presentation = .collapsed
         viewModel.hoverTargetActivityID = nil
-        syncPanelProperties()
+        panel?.resignKey()
+        syncPanelProperties(activateApp: false)
         updateWindowFrame(animated: !immediate)
+        if restorePreviousApp && NSApp.isActive {
+            restorePreviousAppIfNeeded()
+            viewModel.previousFrontmostApp = nil
+        }
     }
 
     public func restorePreviousAppIfNeeded() {
@@ -82,7 +125,7 @@ public final class NotchWindowController: NSObject {
 
     public func toggleExpanded() {
         if viewModel.presentation == .expanded {
-            collapse()
+            collapse(restorePreviousApp: true)
         } else {
             expand()
         }
@@ -95,21 +138,27 @@ public final class NotchWindowController: NSObject {
             collapse()
         } else {
             viewModel.presentation = .peek
-            syncPanelProperties()
+            syncPanelProperties(activateApp: false)
             updateWindowFrame(animated: true)
         }
     }
 
-    public func syncPanelProperties() {
+    public func syncPanelProperties(activateApp: Bool = false) {
         guard let panel else { return }
         let settings = viewModel.registry.settings
         panel.sharingType = settings.hideFromScreenCapture ? .none : .readOnly
 
         let needsKey = viewModel.currentTabRequiresKeyFocus
-        panel.allowsKeyFocus = needsKey
-        if needsKey && viewModel.presentation == .expanded {
+        let allowsKey = (viewModel.presentation == .expanded) || needsKey
+        panel.allowsKeyFocus = allowsKey
+
+        if needsKey {
             panel.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: false)
+            if activateApp || (viewModel.presentation != .expanded && viewModel.registry.liveActivities.activeOverlay?.requiresKeyFocus == true) {
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        } else if viewModel.presentation == .expanded && activateApp {
+            panel.makeKeyAndOrderFront(nil)
         }
     }
 
@@ -120,64 +169,97 @@ public final class NotchWindowController: NSObject {
         let metrics = NotchGeometry.metrics(for: screen, settings: settings)
         viewModel.displayMetrics = metrics
 
+        let collapsed = NotchGeometry.collapsedSize(
+            metrics: metrics,
+            activityCount: viewModel.registry.liveActivities.visibleActivities.count
+        )
         let hasToast = viewModel.registry.liveActivities.activeToast != nil
         let targetSize: CGSize
         if let overlay = viewModel.registry.liveActivities.activeOverlay, viewModel.presentation != .expanded {
-            let collapsed = NotchGeometry.collapsedSize(
-                metrics: metrics,
-                activityCount: viewModel.registry.liveActivities.visibleActivities.count
-            )
             let isCompactHUD = overlay.id.hasPrefix("hud-")
             let w = max(collapsed.width, isCompactHUD ? 360 : 410) + Self.shadowHorizontalPadding * 2
-            let h = metrics.hardwareNotchHeight + (isCompactHUD ? 48 : 136) + Self.shadowBottomPadding
+            let h = metrics.hardwareNotchHeight + (isCompactHUD ? 48 : 156) + Self.shadowBottomPadding
             targetSize = CGSize(width: w, height: h)
         } else if hasToast && viewModel.presentation != .expanded {
-            let w = max(metrics.hardwareNotchWidth + 190, 390) + Self.shadowHorizontalPadding * 2
+            let w = max(collapsed.width, max(metrics.hardwareNotchWidth + 190, 390)) + Self.shadowHorizontalPadding * 2
             let h = metrics.hardwareNotchHeight + 70 + Self.shadowBottomPadding
             targetSize = CGSize(width: w, height: h)
         } else {
             switch viewModel.presentation {
             case .collapsed:
-                targetSize = NotchGeometry.collapsedSize(
-                    metrics: metrics,
-                    activityCount: viewModel.registry.liveActivities.visibleActivities.count
-                )
+                if metrics.hasHardwareNotch {
+                    targetSize = collapsed
+                } else {
+                    targetSize = CGSize(width: collapsed.width + 24, height: collapsed.height + 14)
+                }
             case .peek:
-                let w = max(metrics.hardwareNotchWidth + 190, 390) + Self.shadowHorizontalPadding * 2
+                let w = max(collapsed.width, max(metrics.hardwareNotchWidth + 190, 390)) + Self.shadowHorizontalPadding * 2
                 let h = metrics.hardwareNotchHeight + 76 + Self.shadowBottomPadding
                 targetSize = CGSize(width: w, height: h)
             case .expanded:
-                let w = max(CGFloat(settings.expandedWidth), 840) + Self.shadowHorizontalPadding * 2
-                let h = CGFloat(settings.expandedHeight) + Self.floatingDockReserveHeight + Self.shadowBottomPadding
+                let maxW = max(480, metrics.screenFrame.width - Self.shadowHorizontalPadding * 2 - 24)
+                let maxH = max(300, metrics.screenFrame.height - Self.floatingDockReserveHeight - Self.shadowBottomPadding - 48)
+                let bodyW = min(max(CGFloat(settings.expandedWidth), 840), maxW)
+                let bodyH = min(max(CGFloat(settings.expandedHeight), 360), maxH)
+                let w = bodyW + Self.shadowHorizontalPadding * 2
+                let h = bodyH + Self.floatingDockReserveHeight + Self.shadowBottomPadding
                 targetSize = CGSize(width: w, height: h)
             }
         }
 
         let frame = NotchGeometry.panelFrame(metrics: metrics, contentSize: targetSize)
         let currentFrame = panel.frame
-        let isShrinking = (frame.width < currentFrame.width - 2) || (frame.height < currentFrame.height - 2)
+
+        if let pending = pendingShrinkTarget, rectsClose(pending, frame) {
+            return
+        }
+        if shrinkFrameTask == nil && rectsClose(currentFrame, frame) {
+            return
+        }
+
+        let needsGrow = (frame.width > currentFrame.width + 2) || (frame.height > currentFrame.height + 2)
+        let needsShrink = (frame.width < currentFrame.width - 2) || (frame.height < currentFrame.height - 2)
 
         shrinkFrameTask?.cancel()
         shrinkFrameTask = nil
+        pendingShrinkTarget = nil
 
         if !animated {
             panel.setFrame(frame, display: true)
             return
         }
 
-        if isShrinking {
-            // Let SwiftUI spring-morph the black NotchShape back into the hardware bezel smoothly first,
-            // then shrink the transparent NSPanel so clicks around the notch pass straight through.
-            shrinkFrameTask = Task { [weak self, weak panel] in
-                try? await Task.sleep(for: .milliseconds(270))
-                guard !Task.isCancelled, let panel else { return }
-                panel.setFrame(frame, display: true)
-                self?.shrinkFrameTask = nil
-            }
+        if needsGrow && needsShrink {
+            // Mixed-axis transition: expand immediately to the union size so SwiftUI never clips,
+            // then shrink to exact target bounds after the spring settles.
+            let unionSize = CGSize(width: max(currentFrame.width, frame.width), height: max(currentFrame.height, frame.height))
+            let unionFrame = NotchGeometry.panelFrame(metrics: metrics, contentSize: unionSize)
+            panel.setFrame(unionFrame, display: true)
+            scheduleShrink(to: frame, panel: panel)
+        } else if needsShrink {
+            scheduleShrink(to: frame, panel: panel)
         } else {
             // Expand the transparent NSPanel immediately so SwiftUI's 120fps spring morph never clips!
             panel.setFrame(frame, display: true)
         }
+    }
+
+    private func scheduleShrink(to frame: NSRect, panel: NotchPanel) {
+        pendingShrinkTarget = frame
+        shrinkFrameTask = Task { [weak self, weak panel] in
+            try? await Task.sleep(for: .milliseconds(380))
+            guard !Task.isCancelled, let panel else { return }
+            panel.setFrame(frame, display: true)
+            self?.shrinkFrameTask = nil
+            self?.pendingShrinkTarget = nil
+        }
+    }
+
+    private func rectsClose(_ lhs: NSRect, _ rhs: NSRect) -> Bool {
+        abs(lhs.origin.x - rhs.origin.x) < 0.5
+            && abs(lhs.origin.y - rhs.origin.y) < 0.5
+            && abs(lhs.size.width - rhs.size.width) < 0.5
+            && abs(lhs.size.height - rhs.size.height) < 0.5
     }
 
     private func createPanel() {
@@ -196,18 +278,19 @@ public final class NotchWindowController: NSObject {
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         panel.hidesOnDeactivate = false
         panel.isMovable = false
+        panel.sharingType = viewModel.registry.settings.hideFromScreenCapture ? .none : .readOnly
 
         let rootView = NotchRootView(
             viewModel: viewModel,
             shadowHorizontalPadding: Self.shadowHorizontalPadding,
             shadowBottomPadding: Self.shadowBottomPadding,
             onRequestExpand: { [weak self] tab in self?.expand(tabID: tab) },
-            onRequestCollapse: { [weak self] in self?.collapse() },
+            onRequestCollapse: { [weak self] in self?.collapse(restorePreviousApp: true) },
             onRequestPeek: { [weak self] peek in
                 self?.setPresentation(peek ? .peek : .collapsed)
             },
             onRequestRelayout: { [weak self] in
-                self?.syncPanelProperties()
+                self?.syncPanelProperties(activateApp: false)
                 self?.updateWindowFrame(animated: true)
             }
         )
@@ -219,6 +302,8 @@ public final class NotchWindowController: NSObject {
     }
 
     private func installMonitors() {
+        removeMonitors()
+
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor in
                 guard let self,
@@ -228,7 +313,7 @@ public final class NotchWindowController: NSObject {
                       self.viewModel.registry.settings.autoCollapseOnOutsideClick else { return }
                 let mouseLocation = NSEvent.mouseLocation
                 if !panel.frame.contains(mouseLocation) {
-                    self.collapse()
+                    self.collapse(restorePreviousApp: false)
                 }
             }
         }
@@ -239,15 +324,15 @@ public final class NotchWindowController: NSObject {
                 let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 if flags == .command, let chars = event.charactersIgnoringModifiers, let num = Int(chars), (1...9).contains(num) {
                     self.viewModel.selectTabByIndex(num)
-                    self.syncPanelProperties()
+                    self.syncPanelProperties(activateApp: true)
                     return nil
                 }
                 if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
-                    self.collapse()
+                    self.collapse(restorePreviousApp: true)
                     return nil
                 }
-                if event.keyCode == 53 && !self.viewModel.currentTabRequiresKeyFocus {
-                    self.collapse()
+                if event.keyCode == 53 && self.viewModel.selectedTabID != "terminal" {
+                    self.collapse(restorePreviousApp: true)
                     return nil
                 }
             }
@@ -261,6 +346,7 @@ public final class NotchWindowController: NSObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.updateWindowFrame(animated: false)
+                self?.panel?.orderFrontRegardless()
             }
         }
 
@@ -281,6 +367,8 @@ public final class NotchWindowController: NSObject {
             queue: .main
         ) { [weak self] note in
             let bundleID = ((note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier ?? "").lowercased()
+            let selfBundle = (Bundle.main.bundleIdentifier ?? "").lowercased()
+            guard !bundleID.isEmpty && bundleID != selfBundle else { return }
             let isSystemPrompt = bundleID.contains("usernotificationcenter")
                 || bundleID.contains("systempreferences")
                 || bundleID.contains("systemsettings")
@@ -289,10 +377,38 @@ public final class NotchWindowController: NSObject {
                 || bundleID.contains("universalaccess")
                 || bundleID.contains("tcc")
                 || bundleID.contains("screencapture")
-            guard isSystemPrompt else { return }
             Task { @MainActor in
-                self?.viewModel.isPinnedOpen = false
-                self?.collapse(immediate: true)
+                guard let self else { return }
+                if isSystemPrompt {
+                    self.viewModel.isPinnedOpen = false
+                    self.collapse(immediate: true, restorePreviousApp: false)
+                } else if self.viewModel.presentation == .expanded,
+                          !self.viewModel.isPinnedOpen,
+                          self.viewModel.registry.settings.autoCollapseOnOutsideClick {
+                    self.collapse(restorePreviousApp: false)
+                }
+            }
+        }
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.updateWindowFrame(animated: false)
+                self?.panel?.orderFrontRegardless()
+            }
+        }
+
+        screensWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.updateWindowFrame(animated: false)
+                self?.panel?.orderFrontRegardless()
             }
         }
 
@@ -327,14 +443,16 @@ public final class NotchWindowController: NSObject {
                 let id = hotKeyID.id
                 Task { @MainActor in
                     if id == 1 {
+                        guard controller.viewModel.isTabAvailable("palette") else { return }
                         if controller.viewModel.presentation == .expanded && controller.viewModel.selectedTabID == "palette" {
-                            controller.collapse()
+                            controller.collapse(restorePreviousApp: true)
                         } else {
                             controller.expand(tabID: "palette")
                         }
                     } else if id == 2 {
+                        guard controller.viewModel.isTabAvailable("clipboard") else { return }
                         if controller.viewModel.presentation == .expanded && controller.viewModel.selectedTabID == "clipboard" {
-                            controller.collapse()
+                            controller.collapse(restorePreviousApp: true)
                         } else {
                             controller.expand(tabID: "clipboard")
                         }
@@ -398,6 +516,14 @@ public final class NotchWindowController: NSObject {
         if let appActivateObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(appActivateObserver)
             self.appActivateObserver = nil
+        }
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
+        if let screensWakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(screensWakeObserver)
+            self.screensWakeObserver = nil
         }
     }
 }

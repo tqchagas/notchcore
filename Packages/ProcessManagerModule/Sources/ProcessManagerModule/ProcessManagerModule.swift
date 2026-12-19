@@ -108,6 +108,29 @@ public final class ProcessManagerModule: NotchTabProvider, ToastProvider {
 
     @discardableResult
     public func killProcess(_ item: RunningProcessItem, force: Bool = false) -> Bool {
+        // Defensive guard: never allow pid <= 1 (0 kills own process group, -1 kills all user processes!) or self.
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        guard item.pid > 1, item.pid != selfPID else { return false }
+
+        // Guard against TOCTOU PID reuse by verifying live executable path matches snapshot.
+        if let livePath = Self.liveExecutablePath(for: item.pid) {
+            let liveBase = URL(fileURLWithPath: livePath).lastPathComponent.lowercased()
+            let expectedBase = URL(fileURLWithPath: item.commandPath).lastPathComponent.lowercased()
+            let expectedName = item.name.lowercased()
+            if !livePath.lowercased().contains(expectedBase) && liveBase != expectedBase && !livePath.lowercased().contains(expectedName) {
+                toastContinuation?.yield(NotchToast(
+                    title: "Process list was stale",
+                    subtitle: "PID \(item.pid) changed — refreshing list",
+                    iconSystemName: "arrow.clockwise.circle.fill",
+                    accentColorName: "orange",
+                    targetTabID: tabID,
+                    duration: 2.5
+                ))
+                refreshProcesses()
+                return false
+            }
+        }
+
         let sig: Int32 = force ? SIGKILL : SIGTERM
         let status = Darwin.kill(item.pid, sig)
         if status == 0 {
@@ -120,9 +143,9 @@ public final class ProcessManagerModule: NotchTabProvider, ToastProvider {
                 targetTabID: tabID,
                 duration: 2.2
             ))
-            Task {
+            Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(450))
-                self.refreshProcesses()
+                self?.refreshProcesses()
             }
             return true
         } else {
@@ -139,18 +162,26 @@ public final class ProcessManagerModule: NotchTabProvider, ToastProvider {
         }
     }
 
+    private nonisolated static func liveExecutablePath(for pid: Int32) -> String? {
+        var buffer = [UInt8](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        let len = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        guard len > 0 else { return nil }
+        return String(decoding: buffer.prefix(Int(len)), as: UTF8.self)
+    }
+
     private nonisolated static func runPSCommand() -> String {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/ps")
         proc.arguments = ["-Aceo", "pid=,%cpu=,rss=,comm="]
         let pipe = Pipe()
         proc.standardOutput = pipe
-        proc.standardError = Pipe()
+        proc.standardError = FileHandle.nullDevice
+        defer { try? pipe.fileHandleForReading.close() }
         do {
             try proc.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let data = (try? pipe.fileHandleForReading.readToEnd()) ?? Data()
             proc.waitUntilExit()
-            return String(data: data, encoding: .utf8) ?? ""
+            return String(decoding: data, as: UTF8.self)
         } catch {
             return ""
         }

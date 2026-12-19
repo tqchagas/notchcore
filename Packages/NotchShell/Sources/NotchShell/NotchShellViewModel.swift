@@ -33,12 +33,26 @@ public final class NotchShellViewModel {
     }
 
     public func availableTabIDs() -> [String] {
-        var ids = ["home", "ai", "tools", "clipboard", "terminal", "process-killer", "screenshots"]
-        for tab in registry.tabs where !ids.contains(tab.tabID) {
-            ids.append(tab.tabID)
+        var ids = ["home", "ai", "tools"]
+        let preferredOrder = ["clipboard", "terminal", "processes", "shelf"]
+        let enabledTabIDs = registry.tabs.map(\.tabID)
+        for id in preferredOrder where enabledTabIDs.contains(id) {
+            ids.append(id)
+        }
+        for id in enabledTabIDs where !ids.contains(id) {
+            ids.append(id)
         }
         ids.append("settings")
         return ids
+    }
+
+    public func isTabAvailable(_ tabID: String) -> Bool {
+        switch tabID {
+        case "home", "ai", "tools", "settings":
+            return true
+        default:
+            return registry.tabs.contains(where: { $0.tabID == tabID })
+        }
     }
 
     public func selectTabByIndex(_ oneBasedIndex: Int) {
@@ -56,11 +70,13 @@ public final class NotchShellViewModel {
     }
 
     public var currentTabRequiresKeyFocus: Bool {
-        if let overlay = registry.liveActivities.activeOverlay, overlay.requiresKeyFocus {
+        if presentation != .expanded,
+           let overlay = registry.liveActivities.activeOverlay,
+           overlay.requiresKeyFocus {
             return true
         }
         guard presentation == .expanded else { return false }
-        if selectedTabID == "tools" { return true }
+        if selectedTabID == "tools" || selectedTabID == "settings" { return true }
         return registry.tabs.first(where: { $0.tabID == selectedTabID })?.requiresKeyFocus ?? false
     }
 }

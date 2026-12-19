@@ -16,4 +16,17 @@ struct PomodoroModuleTests {
         #expect(!module.isRunning)
         #expect(module.completedSessionsToday == 1)
     }
+
+    @Test("Switching from Focus timer to Stopwatch resets displayedSeconds immediately")
+    @MainActor
+    func stopwatchResetsDisplayedSeconds() {
+        let module = PomodoroModule()
+        module.startPreset(minutes: 25, mode: .focus)
+        #expect(module.displayedSeconds == 25 * 60)
+
+        module.startStopwatch()
+        #expect(module.mode == .stopwatch)
+        #expect(module.displayedSeconds == 0)
+        #expect(PomodoroModule.formatClock(0.2, roundUp: false) == "00:00")
+    }
 }

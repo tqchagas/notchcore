@@ -230,4 +230,61 @@ struct AgentActivityModuleTests {
             #expect(module.pendingApproval == nil)
         }
     }
+
+    @Test("Concurrent approvals are queued FIFO and targeted by approval ID")
+    @MainActor
+    func concurrentApprovalsQueuedByID() async {
+        let suite = "notchcore.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let broker = LocalIPCBroker()
+        let module = AgentActivityModule(ipcBroker: broker, userDefaults: defaults)
+        module.antigravityApprovalPolicy = .shellCommands
+
+        let reqA = IPCEnvelope(
+            source: "antigravity",
+            event: "PreToolUse",
+            mode: .request,
+            correlationId: "cid-A",
+            payload: ["raw": #"{"conversationId":"conv-A","cwd":"/Users/dev/appA","toolCall":{"name":"run_command","args":{"CommandLine":"echo A"}}}"#]
+        )
+        let reqB = IPCEnvelope(
+            source: "antigravity",
+            event: "PreToolUse",
+            mode: .request,
+            correlationId: "cid-B",
+            payload: ["raw": #"{"conversationId":"conv-B","cwd":"/Users/dev/appB","toolCall":{"name":"run_command","args":{"CommandLine":"echo B"}}}"#]
+        )
+        await module.handleBrokerEvent(.envelope(reqA))
+        await module.handleBrokerEvent(.envelope(reqB))
+
+        #expect(module.pendingApprovals.map(\.id) == ["cid-A", "cid-B"])
+        #expect(module.pendingApproval?.id == "cid-A")
+
+        // Responding specifically to cid-B leaves cid-A queued
+        await module.respondToApproval(id: "cid-B", allow: false)
+        #expect(module.pendingApprovals.map(\.id) == ["cid-A"])
+        #expect(module.pendingApproval?.id == "cid-A")
+
+        await module.respondToApproval(id: "cid-A", allow: true)
+        #expect(module.pendingApprovals.isEmpty)
+        #expect(module.pendingApproval == nil)
+    }
+
+    @Test("Codex TOML installer places notify at root scope before existing table headers")
+    func codexInstallerRootScope() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let configURL = dir.appendingPathComponent("config.toml")
+        try "model = \"gpt-5-codex\"\n\n[projects.\"/tmp\"]\ntrust_level = \"trusted\"\n".write(to: configURL, atomically: true, encoding: .utf8)
+
+        try HookConfigInstaller.installCodexHooks(configURL: configURL, hookBinaryPath: "/usr/local/bin/notchcore-hook")
+        let updated = try String(contentsOf: configURL, encoding: .utf8)
+        let notifyIdx = try #require(updated.range(of: "notify =")?.lowerBound)
+        let tableIdx = try #require(updated.range(of: "[projects.")?.lowerBound)
+        #expect(notifyIdx < tableIdx)
+    }
 }

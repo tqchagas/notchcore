@@ -39,10 +39,10 @@ public final class KeyboardCleaningLockModule: LiveActivityProvider, ToastProvid
     public private(set) var secondsRemaining: Int = 0
     public private(set) var statusMessage: String?
 
-    @ObservationIgnored private var eventTap: CFMachPort?
-    @ObservationIgnored private var runLoopSource: CFRunLoopSource?
-    @ObservationIgnored private var blackoutWindows: [NSWindow] = []
-    @ObservationIgnored private var countdownTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var eventTap: CFMachPort?
+    @ObservationIgnored private nonisolated(unsafe) var runLoopSource: CFRunLoopSource?
+    @ObservationIgnored private nonisolated(unsafe) var blackoutWindows: [NSWindow] = []
+    @ObservationIgnored private nonisolated(unsafe) var countdownTask: Task<Void, Never>?
 
     @ObservationIgnored private var activitiesContinuation: AsyncStream<[LiveActivityItem]>.Continuation?
     @ObservationIgnored public let activitiesStream: AsyncStream<[LiveActivityItem]>
@@ -56,6 +56,35 @@ public final class KeyboardCleaningLockModule: LiveActivityProvider, ToastProvid
         let t = AsyncStream.makeStream(of: NotchToast.self)
         self.toastStream = t.stream
         self.toastContinuation = t.continuation
+    }
+
+    deinit {
+        countdownTask?.cancel()
+        if let tap = eventTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            if let source = runLoopSource {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            }
+            CFMachPortInvalidate(tap)
+        }
+        let wins = blackoutWindows
+        if !wins.isEmpty {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    for win in wins {
+                        win.orderOut(nil)
+                        win.close()
+                    }
+                }
+            } else {
+                DispatchQueue.main.async {
+                    for win in wins {
+                        win.orderOut(nil)
+                        win.close()
+                    }
+                }
+            }
+        }
     }
 
     public func start() async {
@@ -101,11 +130,17 @@ public final class KeyboardCleaningLockModule: LiveActivityProvider, ToastProvid
             eventsOfInterest: CGEventMask(mask),
             callback: { _, type, event, userInfo in
                 guard let userInfo else { return Unmanaged.passUnretained(event) }
+                let module = Unmanaged<KeyboardCleaningLockModule>.fromOpaque(userInfo).takeUnretainedValue()
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    if let activeTap = module.eventTap {
+                        CGEvent.tapEnable(tap: activeTap, enable: true)
+                    }
+                    return Unmanaged.passUnretained(event)
+                }
                 // Unlock shortcut: Command + Escape (keyCode 53)
                 if type == .keyDown {
                     let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
                     if keyCode == 53 && event.flags.contains(.maskCommand) {
-                        let module = Unmanaged<KeyboardCleaningLockModule>.fromOpaque(userInfo).takeUnretainedValue()
                         Task { @MainActor in
                             module.unlock()
                         }
@@ -200,6 +235,7 @@ public final class KeyboardCleaningLockModule: LiveActivityProvider, ToastProvid
                 backing: .buffered,
                 defer: false
             )
+            win.isReleasedWhenClosed = false
             win.backgroundColor = .black
             win.isOpaque = true
             win.level = .screenSaver

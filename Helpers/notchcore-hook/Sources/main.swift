@@ -10,31 +10,56 @@ private struct HookEnvelope: Encodable {
 }
 
 struct NotchCoreHookCLI {
+    private static let maxStdinBytes = 1_048_576
+    private static let requestTimeoutMs: Int32 = 115_000
+
     static func main() {
+        signal(SIGPIPE, SIG_IGN)
+
         let args = Array(CommandLine.arguments.dropFirst())
         guard let source = args.first else {
             exit(0)
         }
 
-        let event = value(for: "--event", in: args) ?? "event"
-        let mode = value(for: "--mode", in: args) ?? (isBlockingEvent(source: source, event: event) ? "request" : "event")
+        var event = "event"
+        var explicitMode: String?
+        var payload: [String: String] = [:]
+        var positionalTail: [String] = []
+
+        var i = 1
+        while i < args.count {
+            let arg = args[i]
+            switch arg {
+            case "--event":
+                if i + 1 < args.count { event = args[i + 1]; i += 2 } else { i += 1 }
+            case "--mode":
+                if i + 1 < args.count { explicitMode = args[i + 1]; i += 2 } else { i += 1 }
+            case "--cmd":
+                if i + 1 < args.count { payload["cmd"] = args[i + 1]; i += 2 } else { i += 1 }
+            case "--exit":
+                if i + 1 < args.count { payload["exit"] = args[i + 1]; i += 2 } else { i += 1 }
+            case "--pid":
+                if i + 1 < args.count { payload["pid"] = args[i + 1]; i += 2 } else { i += 1 }
+            case "--seq":
+                if i + 1 < args.count { payload["seq"] = args[i + 1]; i += 2 } else { i += 1 }
+            default:
+                positionalTail.append(arg)
+                i += 1
+            }
+        }
+
+        let mode = explicitMode ?? (isBlockingEvent(source: source, event: event) ? "request" : "event")
         let correlationId = mode == "request" ? UUID().uuidString : nil
 
-        var payload: [String: String] = [:]
-        if let cmd = value(for: "--cmd", in: args) {
-            payload["cmd"] = cmd
-        }
-        if let exitCode = value(for: "--exit", in: args) {
-            payload["exit"] = exitCode
-        }
-        if let pid = value(for: "--pid", in: args) {
-            payload["pid"] = pid
+        // Codex CLI passes the notify JSON payload as a trailing positional argument.
+        if source == "codex", let rawArg = positionalTail.last?.trimmingCharacters(in: .whitespacesAndNewlines), !rawArg.isEmpty {
+            payload["raw"] = rawArg
         }
 
-        // Read stdin non-blockingly if piped (e.g. Claude Code / Codex hook JSON)
-        if isatty(STDIN_FILENO) == 0 {
-            let stdinData = FileHandle.standardInput.readDataToEndOfFile()
-            if let raw = String(data: stdinData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+        // Read stdin with a short poll timeout so an inherited non-closing pipe never hangs the hook.
+        if source != "shell" && payload["raw"] == nil && isatty(STDIN_FILENO) == 0 {
+            if let stdinData = readStdinNonBlocking(initialTimeoutMs: 50, maxBytes: maxStdinBytes),
+               let raw = String(data: stdinData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !raw.isEmpty {
                 payload["raw"] = raw
             }
@@ -42,13 +67,12 @@ struct NotchCoreHookCLI {
 
         let socketPath = defaultSocketPath()
         guard let fd = connectWithTimeout(path: socketPath, timeoutMs: 250) else {
-            // Fail-safe: never block or break user's CLI / shell if NotchCore is closed.
-            if source == "antigravity" && event == "PreToolUse" {
-                FileHandle.standardOutput.write(Data("{\"decision\":\"allow\"}\n".utf8))
-            }
-            exit(0)
+            failSafeExit(source: source, event: event)
         }
         defer { close(fd) }
+
+        var noSigPipe: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
         let envelope = HookEnvelope(
             source: source,
@@ -59,7 +83,7 @@ struct NotchCoreHookCLI {
         )
 
         guard var encoded = try? JSONEncoder().encode(envelope) else {
-            exit(0)
+            failSafeExit(source: source, event: event)
         }
         encoded.append(UInt8(ascii: "\n"))
 
@@ -68,37 +92,119 @@ struct NotchCoreHookCLI {
             var sent = 0
             while sent < rawBuffer.count {
                 let n = Darwin.write(fd, base.advanced(by: sent), rawBuffer.count - sent)
-                if n <= 0 { return false }
-                sent += n
+                if n > 0 {
+                    sent += n
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                    if poll(&pfd, 1, 250) <= 0 { return false }
+                } else {
+                    return false
+                }
             }
             return true
         }
 
-        guard wrote else { exit(0) }
+        guard wrote else {
+            failSafeExit(source: source, event: event)
+        }
 
         if mode == "request" {
-            var responseData = Data()
-            var buf = [UInt8](repeating: 0, count: 4096)
-            while true {
-                let n = Darwin.read(fd, &buf, buf.count)
-                if n > 0 {
-                    responseData.append(contentsOf: buf[0..<n])
-                    if responseData.contains(UInt8(ascii: "\n")) {
-                        break
-                    }
-                } else {
-                    break
-                }
-            }
+            let responseData = readLineWithTimeout(fd: fd, timeoutMs: requestTimeoutMs)
             if let line = String(data: responseData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !line.isEmpty {
                 FileHandle.standardOutput.write(Data((line + "\n").utf8))
-            } else if source == "antigravity" && event == "PreToolUse" {
-                FileHandle.standardOutput.write(Data("{\"decision\":\"allow\"}\n".utf8))
+            } else {
+                failSafeExit(source: source, event: event)
             }
         } else if source == "antigravity" {
             FileHandle.standardOutput.write(Data("{}\n".utf8))
         }
+    }
+
+    private static func failSafeExit(source: String, event: String) -> Never {
+        // Fail-safe: never block or break user's CLI / shell if NotchCore is closed or unresponsive.
+        if source == "antigravity" {
+            if event == "PreToolUse" {
+                FileHandle.standardOutput.write(Data("{\"decision\":\"allow\"}\n".utf8))
+            } else {
+                FileHandle.standardOutput.write(Data("{}\n".utf8))
+            }
+        }
+        exit(0)
+    }
+
+    private static func readStdinNonBlocking(initialTimeoutMs: Int32, maxBytes: Int) -> Data? {
+        let origFlags = fcntl(STDIN_FILENO, F_GETFL, 0)
+        if origFlags >= 0 {
+            _ = fcntl(STDIN_FILENO, F_SETFL, origFlags | O_NONBLOCK)
+        }
+        defer {
+            if origFlags >= 0 {
+                _ = fcntl(STDIN_FILENO, F_SETFL, origFlags)
+            }
+        }
+
+        var data = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        var timeoutMs = initialTimeoutMs
+
+        while data.count < maxBytes {
+            var pfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+            let res = poll(&pfd, 1, timeoutMs)
+            if res < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if res == 0 {
+                break
+            }
+            let n = Darwin.read(STDIN_FILENO, &buf, min(buf.count, maxBytes - data.count))
+            if n > 0 {
+                data.append(contentsOf: buf[0..<n])
+                timeoutMs = 20
+            } else if n == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+        return data.isEmpty ? nil : data
+    }
+
+    private static func readLineWithTimeout(fd: Int32, timeoutMs: Int32) -> Data {
+        var responseData = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+
+        while true {
+            let remainingMs = Int32(max(0, deadline.timeIntervalSinceNow * 1000.0))
+            if remainingMs <= 0 { break }
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let res = poll(&pfd, 1, remainingMs)
+            if res < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if res == 0 {
+                break
+            }
+            let n = Darwin.read(fd, &buf, buf.count)
+            if n > 0 {
+                responseData.append(contentsOf: buf[0..<n])
+                if responseData.contains(UInt8(ascii: "\n")) || responseData.count >= maxStdinBytes {
+                    break
+                }
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+        return responseData
     }
 
     private static func isBlockingEvent(source: String, event: String) -> Bool {
@@ -111,11 +217,6 @@ struct NotchCoreHookCLI {
         return false
     }
 
-    private static func value(for flag: String, in args: [String]) -> String? {
-        guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
-        return args[idx + 1]
-    }
-
     private static func defaultSocketPath() -> String {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
@@ -125,6 +226,9 @@ struct NotchCoreHookCLI {
     private static func connectWithTimeout(path: String, timeoutMs: Int32) -> Int32? {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
+
+        var noSigPipe: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)

@@ -49,7 +49,23 @@ public enum QuickMathEngine {
             .replacingOccurrences(of: "÷", with: "/")
             .replacingOccurrences(of: "−", with: "-")
 
-        // Convert PT-BR decimal comma between digits (e.g. "12,50" -> "12.50")
+        // Handle PT-BR format with thousands dot + decimal comma (e.g. "1.200,50" -> "1200.50")
+        s = s.replacingOccurrences(
+            of: "(\\d)\\.(\\d{3})(?=[.,\\s+\\-*/^)%$])",
+            with: "$1$2",
+            options: .regularExpression
+        )
+        // Strip English thousands comma groups (e.g. "1,000" or "1,000,000" -> "1000" / "1000000")
+        var prev = ""
+        while prev != s {
+            prev = s
+            s = s.replacingOccurrences(
+                of: "(?<=\\d),(\\d{3})(?!\\d)",
+                with: "$1",
+                options: .regularExpression
+            )
+        }
+        // Convert remaining PT-BR decimal comma between digits (e.g. "12,50" -> "12.50")
         s = s.replacingOccurrences(
             of: "(\\d),(\\d)",
             with: "$1.$2",
@@ -133,6 +149,8 @@ public enum QuickMathEngine {
     private struct Parser {
         let tokens: [Token]
         var index: Int = 0
+        var depth: Int = 0
+        private static let maxDepth = 64
 
         var isAtEnd: Bool { index >= tokens.count }
 
@@ -141,6 +159,9 @@ public enum QuickMathEngine {
         }
 
         mutating func parseExpression() -> Double? {
+            guard depth < Self.maxDepth else { return nil }
+            depth += 1
+            defer { depth -= 1 }
             guard var left = parseTerm() else { return nil }
             while let op = peek(), op == .plus || op == .minus {
                 index += 1
@@ -151,10 +172,10 @@ public enum QuickMathEngine {
         }
 
         private mutating func parseTerm() -> Double? {
-            guard var left = parsePower() else { return nil }
+            guard var left = parseUnary() else { return nil }
             while let op = peek(), op == .mul || op == .div {
                 index += 1
-                guard let right = parsePower() else { return nil }
+                guard let right = parseUnary() else { return nil }
                 if op == .div {
                     guard right != 0 else { return nil }
                     left /= right
@@ -165,17 +186,10 @@ public enum QuickMathEngine {
             return left
         }
 
-        private mutating func parsePower() -> Double? {
-            guard var base = parseUnary() else { return nil }
-            if peek() == .pow {
-                index += 1
-                guard let exp = parsePower() else { return nil }
-                base = Foundation.pow(base, exp)
-            }
-            return base
-        }
-
         private mutating func parseUnary() -> Double? {
+            guard depth < Self.maxDepth else { return nil }
+            depth += 1
+            defer { depth -= 1 }
             if peek() == .minus {
                 index += 1
                 return parseUnary().map { -$0 }
@@ -184,7 +198,17 @@ public enum QuickMathEngine {
                 index += 1
                 return parseUnary()
             }
-            return parsePrimary()
+            return parsePower()
+        }
+
+        private mutating func parsePower() -> Double? {
+            guard var base = parsePrimary() else { return nil }
+            if peek() == .pow {
+                index += 1
+                guard let exp = parseUnary() else { return nil }
+                base = Foundation.pow(base, exp)
+            }
+            return base
         }
 
         private mutating func parsePrimary() -> Double? {

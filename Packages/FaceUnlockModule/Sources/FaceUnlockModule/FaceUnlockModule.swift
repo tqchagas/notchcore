@@ -1,5 +1,6 @@
 import AppKit
 @preconcurrency import AVFoundation
+import CoreImage
 import Foundation
 import NotchCoreKit
 import SwiftUI
@@ -29,14 +30,16 @@ public final class FaceUnlockModule: NSObject, SettingsSectionProvider {
     @ObservationIgnored private var liveness = FaceLivenessEvaluator()
     @ObservationIgnored private var isScreenLocked = false
 
-    @ObservationIgnored private var lockObserver: NSObjectProtocol?
-    @ObservationIgnored private var unlockObserver: NSObjectProtocol?
-    @ObservationIgnored private var wakeObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var lockObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var unlockObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var wakeObserver: NSObjectProtocol?
 
-    @ObservationIgnored private var captureSession: AVCaptureSession?
-    @ObservationIgnored private var timeoutTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var captureSession: AVCaptureSession?
+    @ObservationIgnored private nonisolated(unsafe) var timeoutTask: Task<Void, Never>?
     @ObservationIgnored private let videoQueue = DispatchQueue(label: "com.notchcore.faceunlock.video", qos: .userInitiated)
+    @ObservationIgnored private nonisolated(unsafe) var lastProcessedFrameTime: CFAbsoluteTime = 0
     @ObservationIgnored private var enrolledPrints: [VNFeaturePrintObservation] = []
+    @ObservationIgnored private var pendingEnrollmentPrints: [VNFeaturePrintObservation] = []
 
     private static let printsAccount = "faceunlock.featureprints"
     private static let passwordAccount = "faceunlock.loginpassword"
@@ -51,6 +54,19 @@ public final class FaceUnlockModule: NSObject, SettingsSectionProvider {
         self.unlockDriver = unlockDriver ?? UserSpaceCGEventUnlockDriver()
         super.init()
         loadEnrolledPrints()
+    }
+
+    deinit {
+        timeoutTask?.cancel()
+        let dist = DistributedNotificationCenter.default()
+        if let lockObserver { dist.removeObserver(lockObserver) }
+        if let unlockObserver { dist.removeObserver(unlockObserver) }
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        if let session = captureSession {
+            videoQueue.async {
+                session.stopRunning()
+            }
+        }
     }
 
     public func start() async {
@@ -119,9 +135,12 @@ public final class FaceUnlockModule: NSObject, SettingsSectionProvider {
             statusMessage = "Camera permission required."
             return
         }
+        if state != .running {
+            await start()
+        }
         isEnrolling = true
         enrollmentProgress = 0
-        enrolledPrints = []
+        pendingEnrollmentPrints = []
         statusMessage = "Look at the camera and move slightly..."
         startCamera(timeoutSeconds: 20)
     }
@@ -161,6 +180,7 @@ public final class FaceUnlockModule: NSObject, SettingsSectionProvider {
             guard !Task.isCancelled, let self else { return }
             if self.isEnrolling {
                 self.isEnrolling = false
+                self.pendingEnrollmentPrints = []
                 self.statusMessage = "Enrollment timed out."
             } else {
                 self.unlockGuard.recordFailure()
@@ -190,12 +210,20 @@ public final class FaceUnlockModule: NSObject, SettingsSectionProvider {
         isEnrolled = !prints.isEmpty
     }
 
-    private func persistEnrolledPrints() {
-        guard let data = try? NSKeyedArchiver.archivedData(withRootObject: enrolledPrints, requiringSecureCoding: true) else {
-            return
+    private func persistEnrolledPrints(_ prints: [VNFeaturePrintObservation]) -> Bool {
+        guard let data = try? NSKeyedArchiver.archivedData(withRootObject: prints, requiringSecureCoding: true) else {
+            statusMessage = "Failed to archive face prints."
+            return false
         }
-        try? keychain.setData(data, account: Self.printsAccount)
-        isEnrolled = !enrolledPrints.isEmpty
+        do {
+            try keychain.setData(data, account: Self.printsAccount)
+            enrolledPrints = prints
+            isEnrolled = !enrolledPrints.isEmpty
+            return true
+        } catch {
+            statusMessage = "Keychain save failed: \(error.localizedDescription)"
+            return false
+        }
     }
 
     public func makeSettingsView() -> AnyView {
@@ -209,16 +237,32 @@ extension FaceUnlockModule: AVCaptureVideoDataOutputSampleBufferDelegate {
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
+        // Throttle Vision inference to ~5 FPS so enrollment samples span real movement and CPU stays low.
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastProcessedFrameTime >= 0.25 else { return }
+        lastProcessedFrameTime = now
+
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let landmarksReq = VNDetectFaceLandmarksRequest()
-        let featureReq = VNGenerateImageFeaturePrintRequest()
-        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
-        try? handler.perform([landmarksReq, featureReq])
+        let detectHandler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        try? detectHandler.perform([landmarksReq])
 
-        guard let face = landmarksReq.results?.first,
-              let fp = featureReq.results?.first else {
-            return
-        }
+        guard let face = landmarksReq.results?.first else { return }
+
+        // Crop tightly to the detected face bounding box so background/chair does not dominate the feature print.
+        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        let imgExtent = ciImage.extent
+        let faceRect = VNImageRectForNormalizedRect(face.boundingBox, Int(imgExtent.width), Int(imgExtent.height))
+            .intersection(imgExtent)
+        guard !faceRect.isNull, faceRect.width >= 32, faceRect.height >= 32 else { return }
+        let croppedFace = ciImage.cropped(to: faceRect)
+
+        let featureReq = VNGenerateImageFeaturePrintRequest()
+        featureReq.revision = VNGenerateImageFeaturePrintRequestRevision1
+        let featureHandler = VNImageRequestHandler(ciImage: croppedFace, orientation: .up, options: [:])
+        try? featureHandler.perform([featureReq])
+
+        guard let fp = featureReq.results?.first else { return }
 
         let yaw = face.yaw?.doubleValue ?? 0
         let pitch = face.pitch?.doubleValue ?? 0
@@ -241,12 +285,15 @@ extension FaceUnlockModule: AVCaptureVideoDataOutputSampleBufferDelegate {
     @MainActor
     private func processVisionFrame(featurePrint: VNFeaturePrintObservation, ear: Double, yaw: Double, pitch: Double) {
         if isEnrolling {
-            enrolledPrints.append(featurePrint)
-            enrollmentProgress = enrolledPrints.count
-            if enrolledPrints.count >= 5 {
-                persistEnrolledPrints()
+            pendingEnrollmentPrints.append(featurePrint)
+            enrollmentProgress = pendingEnrollmentPrints.count
+            if pendingEnrollmentPrints.count >= 5 {
+                let staged = pendingEnrollmentPrints
+                pendingEnrollmentPrints = []
                 isEnrolling = false
-                statusMessage = "Face enrolled (5 samples saved in Keychain)."
+                if persistEnrolledPrints(staged) {
+                    statusMessage = "Face enrolled (5 samples saved in Keychain)."
+                }
                 stopCamera()
             }
             return
@@ -256,8 +303,9 @@ extension FaceUnlockModule: AVCaptureVideoDataOutputSampleBufferDelegate {
         var minDist: Float = .greatestFiniteMagnitude
         for enrolled in enrolledPrints {
             var d: Float = .greatestFiniteMagnitude
-            try? enrolled.computeDistance(&d, to: featurePrint)
-            minDist = min(minDist, d)
+            if (try? enrolled.computeDistance(&d, to: featurePrint)) != nil {
+                minDist = min(minDist, d)
+            }
         }
 
         let decision = liveness.ingest(FaceFrameObservation(
@@ -277,15 +325,24 @@ extension FaceUnlockModule: AVCaptureVideoDataOutputSampleBufferDelegate {
         case .verified:
             stopCamera()
             unlockGuard.recordSuccess()
-            Task {
-                if let pwd = try? keychain.getString(account: Self.passwordAccount), !pwd.isEmpty {
-                    let res = await unlockDriver.submitPassword(pwd)
+            Task { [weak self] in
+                guard let self else { return }
+                // Re-verify lock screen state immediately before typing credentials so password can never leak into a focused app.
+                guard self.isScreenLocked, Self.isCGSessionLocked() else { return }
+                if let pwd = try? self.keychain.getString(account: Self.passwordAccount), !pwd.isEmpty {
+                    guard self.isScreenLocked, Self.isCGSessionLocked() else { return }
+                    let res = await self.unlockDriver.submitPassword(pwd)
                     if case .blocked(let msg) = res {
                         self.statusMessage = msg
                     }
                 }
             }
         }
+    }
+
+    private static func isCGSessionLocked() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (dict["CGSSessionScreenIsLocked"] as? Bool) == true
     }
 }
 

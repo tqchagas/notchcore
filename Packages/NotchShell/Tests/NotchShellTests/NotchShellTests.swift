@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import NotchCoreKit
+import SwiftUI
 import Testing
 @testable import NotchShell
 
@@ -47,5 +48,34 @@ struct NotchShellTests {
         #expect(frame.origin.y == 514.0)
         #expect(frame.width == 640.0)
         #expect(frame.height == 380.0)
+    }
+
+    @Test("ViewModel requires key focus on settings and key-focus overlays and omits disabled tabs")
+    @MainActor
+    func viewModelFocusAndTabs() {
+        let suite = "notchcore.shelltests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let registry = ModuleRegistry(settings: SettingsStore(defaults: defaults))
+        let vm = NotchShellViewModel(registry: registry)
+
+        #expect(vm.availableTabIDs() == ["home", "ai", "tools", "settings"])
+        #expect(!vm.isTabAvailable("processes"))
+        #expect(!vm.isTabAvailable("shelf"))
+
+        vm.presentation = .expanded
+        vm.selectedTabID = "settings"
+        #expect(vm.currentTabRequiresKeyFocus)
+
+        vm.presentation = .collapsed
+        #expect(!vm.currentTabRequiresKeyFocus)
+        registry.liveActivities.updateOverlay(
+            OverlayRequest(id: "ov-1", moduleID: "agent", priority: .criticalApproval, requiresKeyFocus: true) {
+                AnyView(EmptyView())
+            },
+            for: "agent"
+        )
+        #expect(vm.currentTabRequiresKeyFocus)
     }
 }

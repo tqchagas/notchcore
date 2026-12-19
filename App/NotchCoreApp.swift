@@ -3,6 +3,7 @@ import AIUsageModule
 import AppKit
 import ClipboardModule
 import CommandPaletteModule
+import Darwin
 import DeviceBatteryModule
 import FaceUnlockModule
 import KeepAwakeModule
@@ -38,13 +39,17 @@ struct NotchCoreApp: App {
                 appDelegate.windowController?.expand(tabID: "processes")
             }
             Button("Take Screenshot to Shelf") {
-                appDelegate.screenshotShelf?.captureInteractiveScreenshot()
+                if appDelegate.registry.settings.isModuleEnabled("screenshot-shelf", defaultValue: true) {
+                    appDelegate.screenshotShelf?.captureInteractiveScreenshot()
+                }
             }
             Button("Toggle Keep Awake (Caffeine)") {
                 appDelegate.toggleCaffeineFromMenuBar()
             }
             Button("Lock Keyboard for Cleaning") {
-                appDelegate.keyboardCleanLock?.lockKeyboard(durationSeconds: 60, cleanScreen: false)
+                if appDelegate.registry.settings.isModuleEnabled("keyboard-cleaning", defaultValue: true) {
+                    appDelegate.keyboardCleanLock?.lockKeyboard(durationSeconds: 60, cleanScreen: false)
+                }
             }
             Divider()
             Button("Re-attach All Menu Bar Popovers") {
@@ -107,15 +112,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         palette.onRequestCollapse = { [weak controller] in
             controller?.collapse()
         }
-        palette.clipboardSearchProvider = { [weak clipboard] query in
+        palette.onCollapseAndRestoreApp = { [weak controller] in
+            controller?.collapse(restorePreviousApp: true)
+        }
+        palette.onOpenClipboardTab = { [weak controller] in
+            controller?.expand(tabID: "clipboard")
+        }
+        palette.clipboardItemsProvider = { [weak clipboard] query, limit in
             guard let clipboard else { return [] }
-            let lower = query.lowercased()
-            return clipboard.entries
-                .filter { $0.plainText.lowercased().contains(lower) || ($0.ocrText?.lowercased().contains(lower) ?? false) }
-                .prefix(4)
-                .map { entry in
-                    (title: entry.plainText, copy: { clipboard.copyEntry(entry) })
+            let source = clipboard.allRecentEntries.isEmpty ? clipboard.entries : clipboard.allRecentEntries
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let matching = trimmed.isEmpty
+                ? source
+                : source.filter { entry in
+                    entry.plainText.lowercased().contains(trimmed)
+                        || (entry.pageTitle?.lowercased().contains(trimmed) ?? false)
+                        || (entry.ocrText?.lowercased().contains(trimmed) ?? false)
                 }
+            let now = Date()
+            return matching.prefix(limit).map { entry in
+                let rawTitle: String = {
+                    if let pt = entry.pageTitle, !pt.isEmpty { return pt }
+                    if entry.kind == .image {
+                        if let ocr = entry.ocrText, !ocr.isEmpty { return ocr }
+                        return "Image / Screenshot"
+                    }
+                    return entry.plainText
+                }()
+                let cleanTitle = rawTitle
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+
+                let secs = max(0, Int(now.timeIntervalSince(entry.createdAt)))
+                let age: String = {
+                    if secs < 60 { return "now" }
+                    if secs < 3600 { return "\(secs / 60)m ago" }
+                    if secs < 86400 { return "\(secs / 3600)h ago" }
+                    return "\(secs / 86400)d ago"
+                }()
+                let icon: String = {
+                    if entry.kind == .image { return "photo" }
+                    let actions = SmartActionDetector.detect(in: entry.plainText)
+                    if actions.contains(where: { if case .url = $0 { return true }; return false }) { return "link" }
+                    if actions.contains(where: { if case .colorHex = $0 { return true }; return false }) { return "eyedropper" }
+                    return "doc.on.clipboard"
+                }()
+                var detailParts = [age]
+                if entry.kind == .image {
+                    detailParts.append("Image")
+                } else {
+                    detailParts.append("\(entry.plainText.count) chars")
+                }
+                if entry.isPinned { detailParts.append("Pinned") }
+                return PaletteClipboardHit(
+                    id: entry.id,
+                    title: cleanTitle.isEmpty ? "Clipboard item" : cleanTitle,
+                    subtitle: detailParts.joined(separator: " • "),
+                    iconSystemName: icon,
+                    isPinned: entry.isPinned,
+                    copy: { clipboard.copyEntry(entry) }
+                )
+            }
+        }
+        palette.onEnterKillMode = { [weak processManager] in
+            processManager?.refreshProcesses()
         }
         palette.processSearchProvider = { [weak processManager] query in
             guard let processManager else { return [] }
@@ -131,6 +191,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         palette.actionsProvider = { [weak self, weak keepAwake, weak pomodoro, weak screenshotShelf, weak keyboardCleanLock, weak keyboardBacklight, weak aiUsage, weak processManager, weak controller] in
             [
+                PaletteAction(id: "act-clipboard", title: "Clipboard History", subtitle: "Browse & copy recent text, links, colors & images (⌃⌥V)", iconSystemName: "doc.on.clipboard.fill") {
+                    controller?.expand(tabID: "clipboard")
+                },
                 PaletteAction(id: "act-kill", title: "Kill Process", subtitle: "Browse & kill running processes by CPU or RAM", iconSystemName: "xmark.octagon.fill") {
                     processManager?.refreshProcesses()
                     controller?.expand(tabID: "processes")
@@ -189,6 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registry.register(faceUnlock)
 
         installCaffeineMenuBarButton()
+        observeCaffeineState()
         controller.show()
 
         Task {
@@ -207,23 +271,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         syncCaffeineMenuBarIcon()
     }
 
+    private func observeCaffeineState() {
+        withObservationTracking {
+            _ = keepAwake?.isActive
+            _ = registry.settings.isModuleEnabled("keep-awake", defaultValue: true)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.syncCaffeineMenuBarIcon()
+                self.observeCaffeineState()
+            }
+        }
+    }
+
     @objc func toggleCaffeineFromMenuBar() {
+        guard registry.settings.isModuleEnabled("keep-awake", defaultValue: true) else { return }
         keepAwake?.toggleIndefinite()
         syncCaffeineMenuBarIcon()
     }
 
     private func syncCaffeineMenuBarIcon() {
+        let enabled = registry.settings.isModuleEnabled("keep-awake", defaultValue: true)
+        caffeineStatusItem?.isVisible = enabled
         guard let button = caffeineStatusItem?.button else { return }
-        let active = keepAwake?.isActive == true
+        let active = enabled && (keepAwake?.isActive == true)
         let symbol = active ? "cup.and.saucer.fill" : "cup.and.saucer"
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Keep Awake")
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         windowController?.viewModel.detachManager.reattachAll()
-        let broker = registry.ipcBroker
-        Task {
-            await broker.stop()
+        var replied = false
+        let finishOnce: @MainActor () -> Void = {
+            guard !replied else { return }
+            replied = true
+            NSApp.reply(toApplicationShouldTerminate: true)
         }
+        Task { @MainActor in
+            await self.registry.stopAll()
+            finishOnce()
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            finishOnce()
+        }
+        return .terminateLater
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        unlink(AppBranding.ipcSocketURL.path)
     }
 }

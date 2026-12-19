@@ -58,9 +58,10 @@ public final class DeviceBatteryModule: ToastProvider, HomeCardProvider {
     public let cardSize: HomeCardSize = .compact
 
     public private(set) var devices: [DevicePowerInfo] = []
-    public private(set) var busyDeviceID: String?
+    public private(set) var busyDeviceIDs: Set<String> = []
+    public var busyDeviceID: String? { busyDeviceIDs.first }
 
-    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var pollTask: Task<Void, Never>?
     @ObservationIgnored private var knownConnectedBT: Set<String> = []
     @ObservationIgnored private var notifiedLowBattery = false
     @ObservationIgnored private var notifiedFullCharge = false
@@ -73,15 +74,19 @@ public final class DeviceBatteryModule: ToastProvider, HomeCardProvider {
         self.toastContinuation = t.continuation
     }
 
+    deinit {
+        pollTask?.cancel()
+    }
+
     public func start() async {
         guard state != .running else { return }
         state = .running
-        refresh(emitToasts: false)
+        await refreshAsync(emitToasts: false)
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(8))
                 guard !Task.isCancelled, let self else { break }
-                self.refresh(emitToasts: true)
+                await self.refreshAsync(emitToasts: true)
             }
         }
     }
@@ -93,43 +98,58 @@ public final class DeviceBatteryModule: ToastProvider, HomeCardProvider {
     }
 
     public func toggleBluetoothConnection(deviceID: String) {
-        guard let paired = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice],
-              let dev = paired.first(where: { ($0.addressString ?? $0.name) == deviceID }) else {
-            return
-        }
-        let currentlyConnected = dev.isConnected()
-        let name = dev.name ?? "AirPods"
-        busyDeviceID = deviceID
+        guard !busyDeviceIDs.contains(deviceID) else { return }
+        busyDeviceIDs.insert(deviceID)
 
-        DispatchQueue.global(qos: .userInitiated).async {
-            if let list = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice],
-               let target = list.first(where: { ($0.addressString ?? $0.name) == deviceID }) {
-                if currentlyConnected {
-                    _ = target.closeConnection()
-                } else {
-                    _ = target.openConnection()
+        Task { [weak self] in
+            let outcome: (name: String, targetConnect: Bool, succeeded: Bool)? = await Task.detached(priority: .userInitiated) { () -> (String, Bool, Bool)? in
+                guard let paired = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice],
+                      let target = paired.first(where: { ($0.addressString ?? $0.name) == deviceID }) else {
+                    return nil
                 }
-            }
-            Thread.sleep(forTimeInterval: 0.7)
-            Task { @MainActor [weak self] in
-                self?.busyDeviceID = nil
-                self?.refresh(emitToasts: false)
-                self?.toastContinuation?.yield(NotchToast(
-                    title: name,
-                    subtitle: currentlyConnected ? "Disconnected" : "Connected",
+                let currentlyConnected = target.isConnected()
+                let name = target.name ?? "AirPods"
+                let status: IOReturn = currentlyConnected ? target.closeConnection() : target.openConnection()
+                return (name, !currentlyConnected, status == kIOReturnSuccess)
+            }.value
+
+            try? await Task.sleep(for: .milliseconds(700))
+            guard let self else { return }
+            self.busyDeviceIDs.remove(deviceID)
+            await self.refreshAsync(emitToasts: false)
+
+            guard let outcome else { return }
+            let nowConnected = self.devices.first(where: { $0.id == deviceID })?.isConnected ?? false
+            let ok = outcome.succeeded && (nowConnected == outcome.targetConnect)
+            if ok {
+                self.toastContinuation?.yield(NotchToast(
+                    title: outcome.name,
+                    subtitle: outcome.targetConnect ? "Connected" : "Disconnected",
                     iconSystemName: "airpodspro",
-                    accentColorName: currentlyConnected ? "blue" : "green",
+                    accentColorName: outcome.targetConnect ? "green" : "blue",
                     targetTabID: "home",
                     duration: 2.4
+                ))
+            } else {
+                self.toastContinuation?.yield(NotchToast(
+                    title: outcome.name,
+                    subtitle: outcome.targetConnect ? "Could not connect — ensure device is awake" : "Could not disconnect",
+                    iconSystemName: "exclamationmark.triangle.fill",
+                    accentColorName: "orange",
+                    targetTabID: "home",
+                    duration: 2.8
                 ))
             }
         }
     }
 
-    private func refresh(emitToasts: Bool) {
-        var list: [DevicePowerInfo] = []
+    private func refreshAsync(emitToasts: Bool) async {
+        let (mac, btDevices) = await Task.detached(priority: .utility) { () -> (DevicePowerInfo?, [DevicePowerInfo]) in
+            (Self.readMacBatteryOffMain(), Self.readPairedBluetoothDevicesOffMain())
+        }.value
 
-        if let mac = readMacBattery() {
+        var list: [DevicePowerInfo] = []
+        if let mac {
             list.append(mac)
             if emitToasts {
                 if !mac.isCharging && mac.percent <= 20 && !notifiedLowBattery {
@@ -162,13 +182,12 @@ public final class DeviceBatteryModule: ToastProvider, HomeCardProvider {
             }
         }
 
-        let btDevices = readPairedBluetoothDevices()
         let connectedIDs = Set(btDevices.filter(\.isConnected).map(\.id))
         if emitToasts {
             for dev in btDevices where dev.isConnected && !knownConnectedBT.contains(dev.id) {
                 toastContinuation?.yield(NotchToast(
                     title: dev.name,
-                    subtitle: dev.detail ?? "\(dev.percent)% • Connected",
+                    subtitle: dev.detail ?? (dev.percent > 0 ? "\(dev.percent)% • Connected" : "Connected"),
                     iconSystemName: dev.iconSystemName,
                     accentColorName: "green",
                     targetTabID: "home",
@@ -181,13 +200,14 @@ public final class DeviceBatteryModule: ToastProvider, HomeCardProvider {
         devices = list
     }
 
-    private func readMacBattery() -> DevicePowerInfo? {
+    private nonisolated static func readMacBatteryOffMain() -> DevicePowerInfo? {
         guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let list = IOPSCopyPowerSourcesList(snapshot)?.takeRetainedValue() as? [CFTypeRef] else {
             return nil
         }
         for ps in list {
             guard let desc = IOPSGetPowerSourceDescription(snapshot, ps)?.takeUnretainedValue() as? [String: Any],
+                  (desc[kIOPSTypeKey as String] as? String) == kIOPSInternalBatteryType,
                   let current = desc[kIOPSCurrentCapacityKey as String] as? Int,
                   let maxCap = desc[kIOPSMaxCapacityKey as String] as? Int,
                   maxCap > 0 else { continue }
@@ -209,7 +229,16 @@ public final class DeviceBatteryModule: ToastProvider, HomeCardProvider {
         return nil
     }
 
-    private func readPairedBluetoothDevices() -> [DevicePowerInfo] {
+    private nonisolated static func safeBatteryInt(_ dev: IOBluetoothDevice, key: String) -> Int? {
+        guard dev.responds(to: NSSelectorFromString(key)),
+              let val = dev.value(forKey: key) as? Int,
+              val > 0 else {
+            return nil
+        }
+        return val
+    }
+
+    private nonisolated static func readPairedBluetoothDevicesOffMain() -> [DevicePowerInfo] {
         guard let paired = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] else {
             return []
         }
@@ -236,30 +265,35 @@ public final class DeviceBatteryModule: ToastProvider, HomeCardProvider {
                 icon = "headphones"
             }
 
-            let single = dev.value(forKey: "batteryPercentSingle") as? Int
-            let combined = dev.value(forKey: "batteryPercentCombined") as? Int
-            let left = (dev.value(forKey: "batteryPercentLeft") as? Int).flatMap { $0 > 0 ? $0 : nil }
-            let right = (dev.value(forKey: "batteryPercentRight") as? Int).flatMap { $0 > 0 ? $0 : nil }
-            let casePct = (dev.value(forKey: "batteryPercentCase") as? Int).flatMap { $0 > 0 ? $0 : nil }
+            let single = safeBatteryInt(dev, key: "batteryPercentSingle")
+            let combined = safeBatteryInt(dev, key: "batteryPercentCombined")
+            let left = safeBatteryInt(dev, key: "batteryPercentLeft")
+            let right = safeBatteryInt(dev, key: "batteryPercentRight")
+            let casePct = safeBatteryInt(dev, key: "batteryPercentCase")
 
             var detailParts: [String] = []
             if let left { detailParts.append("L \(left)%") }
             if let right { detailParts.append("R \(right)%") }
             if let casePct { detailParts.append("Case \(casePct)%") }
 
-            let pct = (single ?? combined ?? left ?? right ?? 100)
+            let budsMin: Int? = {
+                if let left, let right { return min(left, right) }
+                return left ?? right
+            }()
+            let pct = single ?? combined ?? budsMin ?? casePct ?? 0
+
             result.append(DevicePowerInfo(
                 id: dev.addressString ?? name,
                 name: name,
                 iconSystemName: icon,
-                percent: pct > 0 ? pct : 100,
+                percent: pct,
                 isCharging: false,
                 isConnected: connected,
                 isBluetoothAudio: isAudio,
                 leftPercent: left,
                 rightPercent: right,
                 casePercent: casePct,
-                detail: connected ? (detailParts.isEmpty ? "Connected" : detailParts.joined(separator: "  ")) : "Tap to connect"
+                detail: connected ? (detailParts.isEmpty ? (pct > 0 ? "\(pct)% • Connected" : "Connected") : detailParts.joined(separator: "  ")) : "Tap to connect"
             ))
         }
         return result.sorted { lhs, rhs in
@@ -287,7 +321,8 @@ private struct DeviceBatteryHomeCardView: View {
                     .foregroundStyle(NotchTheme.textSecondary)
             } else {
                 ForEach(module.devices.prefix(3)) { dev in
-                    let tint = !dev.isConnected ? NotchTheme.textTertiary : (dev.percent <= 20 ? NotchTheme.red : NotchTheme.green)
+                    let isBusy = module.busyDeviceIDs.contains(dev.id)
+                    let tint = !dev.isConnected ? NotchTheme.textTertiary : ((dev.percent > 0 && dev.percent <= 20) ? NotchTheme.red : NotchTheme.green)
                     HStack(spacing: 8) {
                         Image(systemName: dev.iconSystemName)
                             .font(.system(size: 11, weight: .semibold))
@@ -311,12 +346,12 @@ private struct DeviceBatteryHomeCardView: View {
                         Spacer(minLength: 4)
 
                         if dev.isBluetoothAudio {
-                            Button(module.busyDeviceID == dev.id ? "…" : (dev.isConnected ? "Disconnect" : "Connect")) {
+                            Button(isBusy ? "…" : (dev.isConnected ? "Disconnect" : "Connect")) {
                                 module.toggleBluetoothConnection(deviceID: dev.id)
                             }
                             .buttonStyle(NotchPillButtonStyle(tint: dev.isConnected ? nil : NotchTheme.green, isProminent: !dev.isConnected))
-                            .disabled(module.busyDeviceID == dev.id)
-                        } else {
+                            .disabled(isBusy)
+                        } else if dev.percent > 0 {
                             NotchMicroBadge("\(dev.percent)%", tint: dev.percent <= 20 ? NotchTheme.red : NotchTheme.green)
                         }
                     }

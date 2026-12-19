@@ -57,10 +57,13 @@ public struct ModelPricingCatalog: Sendable {
         ("claude-3-5-sonnet", ModelPricing(inputPerMillionUSD: 3.0, outputPerMillionUSD: 15.0, cacheReadPerMillionUSD: 0.3, cacheWritePerMillionUSD: 3.75)),
         ("claude-3-5-haiku", ModelPricing(inputPerMillionUSD: 0.8, outputPerMillionUSD: 4.0, cacheReadPerMillionUSD: 0.08, cacheWritePerMillionUSD: 1.0)),
         ("claude-haiku-4", ModelPricing(inputPerMillionUSD: 0.8, outputPerMillionUSD: 4.0, cacheReadPerMillionUSD: 0.08, cacheWritePerMillionUSD: 1.0)),
+        ("gpt-5-codex", ModelPricing(inputPerMillionUSD: 1.5, outputPerMillionUSD: 6.0, cacheReadPerMillionUSD: 0.375)),
         ("gpt-5", ModelPricing(inputPerMillionUSD: 1.25, outputPerMillionUSD: 10.0, cacheReadPerMillionUSD: 0.125)),
+        ("gpt-4o-mini", ModelPricing(inputPerMillionUSD: 0.15, outputPerMillionUSD: 0.60, cacheReadPerMillionUSD: 0.075)),
         ("gpt-4o", ModelPricing(inputPerMillionUSD: 2.5, outputPerMillionUSD: 10.0, cacheReadPerMillionUSD: 1.25)),
-        ("o3", ModelPricing(inputPerMillionUSD: 2.0, outputPerMillionUSD: 8.0, cacheReadPerMillionUSD: 0.5)),
         ("o4-mini", ModelPricing(inputPerMillionUSD: 1.1, outputPerMillionUSD: 4.4, cacheReadPerMillionUSD: 0.275)),
+        ("o3-mini", ModelPricing(inputPerMillionUSD: 1.1, outputPerMillionUSD: 4.4, cacheReadPerMillionUSD: 0.55)),
+        ("o3", ModelPricing(inputPerMillionUSD: 2.0, outputPerMillionUSD: 8.0, cacheReadPerMillionUSD: 0.5)),
         ("codex", ModelPricing(inputPerMillionUSD: 1.5, outputPerMillionUSD: 6.0, cacheReadPerMillionUSD: 0.375))
     ]
 

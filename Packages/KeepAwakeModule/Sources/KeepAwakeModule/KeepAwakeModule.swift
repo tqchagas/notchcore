@@ -43,9 +43,9 @@ public final class KeepAwakeModule: LiveActivityProvider, PeekContentProvider, T
         mode != .off
     }
 
-    @ObservationIgnored private var assertionID: IOPMAssertionID = 0
-    @ObservationIgnored private var hasAssertion: Bool = false
-    @ObservationIgnored private var countdownTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var assertionID: IOPMAssertionID = 0
+    @ObservationIgnored private nonisolated(unsafe) var hasAssertion: Bool = false
+    @ObservationIgnored private nonisolated(unsafe) var countdownTask: Task<Void, Never>?
 
     @ObservationIgnored private var activitiesContinuation: AsyncStream<[LiveActivityItem]>.Continuation?
     @ObservationIgnored public let activitiesStream: AsyncStream<[LiveActivityItem]>
@@ -59,6 +59,13 @@ public final class KeepAwakeModule: LiveActivityProvider, PeekContentProvider, T
         let t = AsyncStream.makeStream(of: NotchToast.self)
         self.toastStream = t.stream
         self.toastContinuation = t.continuation
+    }
+
+    deinit {
+        countdownTask?.cancel()
+        if hasAssertion {
+            IOPMAssertionRelease(assertionID)
+        }
     }
 
     public func start() async {
@@ -79,7 +86,17 @@ public final class KeepAwakeModule: LiveActivityProvider, PeekContentProvider, T
     }
 
     public func enableIndefinitely() {
-        acquireAssertion()
+        guard acquireAssertion() else {
+            toastContinuation?.yield(NotchToast(
+                title: "Keep Awake unavailable",
+                subtitle: "Could not create macOS power assertion",
+                iconSystemName: "exclamationmark.triangle.fill",
+                accentColorName: "red",
+                targetTabID: "home",
+                duration: 2.5
+            ))
+            return
+        }
         countdownTask?.cancel()
         countdownTask = nil
         mode = .indefinite
@@ -105,7 +122,17 @@ public final class KeepAwakeModule: LiveActivityProvider, PeekContentProvider, T
             disable(emitToast: false)
             return
         }
-        acquireAssertion()
+        guard acquireAssertion() else {
+            toastContinuation?.yield(NotchToast(
+                title: "Keep Awake unavailable",
+                subtitle: "Could not create macOS power assertion",
+                iconSystemName: "exclamationmark.triangle.fill",
+                accentColorName: "red",
+                targetTabID: "home",
+                duration: 2.5
+            ))
+            return
+        }
         mode = .until(targetDate)
         updateRemainingText(now: Date())
         publishActivity()
@@ -180,8 +207,9 @@ public final class KeepAwakeModule: LiveActivityProvider, PeekContentProvider, T
         }
     }
 
-    private func acquireAssertion() {
-        guard !hasAssertion else { return }
+    @discardableResult
+    private func acquireAssertion() -> Bool {
+        if hasAssertion { return true }
         var id: IOPMAssertionID = 0
         let reason = "NotchCore Keep Awake active" as CFString
         let status = IOPMAssertionCreateWithName(
@@ -193,7 +221,9 @@ public final class KeepAwakeModule: LiveActivityProvider, PeekContentProvider, T
         if status == kIOReturnSuccess {
             assertionID = id
             hasAssertion = true
+            return true
         }
+        return false
     }
 
     private func releaseAssertion() {

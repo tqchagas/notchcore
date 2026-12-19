@@ -11,7 +11,7 @@ public final class ModuleRegistry {
     public let liveActivities: LiveActivityCoordinator
 
     public private(set) var modules: [any NotchModule] = []
-    private var streamTasks: [String: [Task<Void, Never>]] = [:]
+    @ObservationIgnored private nonisolated(unsafe) var streamTasks: [String: [Task<Void, Never>]] = [:]
 
     public init(
         settings: SettingsStore = SettingsStore(),
@@ -24,7 +24,19 @@ public final class ModuleRegistry {
         self.permissions = permissions
         self.keychain = keychain
         self.ipcBroker = ipcBroker
-        self.liveActivities = liveActivities ?? LiveActivityCoordinator(maxVisibleSlots: settings.maxVisibleLiveActivitySlots)
+        let coordinator = liveActivities ?? LiveActivityCoordinator(maxVisibleSlots: settings.maxVisibleLiveActivitySlots)
+        self.liveActivities = coordinator
+        settings.onMaxVisibleSlotsChanged = { [weak coordinator] slots in
+            coordinator?.maxVisibleSlots = slots
+        }
+    }
+
+    deinit {
+        for tasks in streamTasks.values {
+            for task in tasks {
+                task.cancel()
+            }
+        }
     }
 
     public func register(_ module: any NotchModule) {
@@ -33,17 +45,42 @@ public final class ModuleRegistry {
     }
 
     public func startAllEnabled() async {
+        let enabledIDs = modules
+            .filter { settings.isModuleEnabled($0.id, defaultValue: $0.isEnabledByDefault) }
+            .map(\.id)
+
+        // Start all enabled modules concurrently so slow providers never stall IPC/hook listeners.
+        let startTasks = enabledIDs.map { moduleID in
+            Task { @MainActor in
+                if let module = self.modules.first(where: { $0.id == moduleID }) {
+                    await self.startModule(module)
+                }
+            }
+        }
+        for task in startTasks {
+            await task.value
+        }
+
+        // Open the IPC Unix socket only after enabled modules have attached their event streams.
         do {
             try await ipcBroker.start()
         } catch {
             NotchLogger.ipc.error("Failed to start IPC broker: \(error.localizedDescription, privacy: .public)")
         }
+    }
 
+    public func stopAll() async {
         for module in modules {
-            if settings.isModuleEnabled(module.id, defaultValue: module.isEnabledByDefault) {
-                await startModule(module)
+            await module.stop()
+            liveActivities.clearModule(module.id)
+        }
+        for tasks in streamTasks.values {
+            for task in tasks {
+                task.cancel()
             }
         }
+        streamTasks.removeAll()
+        await ipcBroker.stop()
     }
 
     public func setModuleEnabled(_ moduleID: String, enabled: Bool) async {
@@ -57,14 +94,27 @@ public final class ModuleRegistry {
     }
 
     public func startModule(_ module: any NotchModule) async {
-        cancelTasks(for: module.id)
+        ensureStreamTasksAttached(for: module)
+        await module.start()
+    }
 
+    public func stopModule(_ module: any NotchModule) async {
+        await module.stop()
+        liveActivities.clearModule(module.id)
+    }
+
+    /// Keeps single-consumer AsyncStreams attached across toggle off/on cycles so re-enabling a module never reads a terminated stream.
+    private func ensureStreamTasksAttached(for module: any NotchModule) {
+        guard streamTasks[module.id] == nil else { return }
         var tasks: [Task<Void, Never>] = []
+        let moduleID = module.id
+        let defaultEnabled = module.isEnabledByDefault
 
         if let provider = module as? any LiveActivityProvider {
             let task = Task { [weak self, weak provider] in
                 guard let self, let provider else { return }
                 for await items in provider.activitiesStream {
+                    guard self.settings.isModuleEnabled(moduleID, defaultValue: defaultEnabled) else { continue }
                     self.liveActivities.updateActivities(items, for: provider.id)
                 }
             }
@@ -75,6 +125,7 @@ public final class ModuleRegistry {
             let task = Task { [weak self, weak overlayProvider] in
                 guard let self, let overlayProvider else { return }
                 for await request in overlayProvider.overlayStream {
+                    guard self.settings.isModuleEnabled(moduleID, defaultValue: defaultEnabled) else { continue }
                     self.liveActivities.updateOverlay(request, for: overlayProvider.id)
                 }
             }
@@ -85,6 +136,7 @@ public final class ModuleRegistry {
             let task = Task { [weak self, weak toastProvider] in
                 guard let self, let toastProvider else { return }
                 for await toast in toastProvider.toastStream {
+                    guard self.settings.isModuleEnabled(moduleID, defaultValue: defaultEnabled) else { continue }
                     self.liveActivities.presentToast(toast)
                 }
             }
@@ -92,18 +144,6 @@ public final class ModuleRegistry {
         }
 
         streamTasks[module.id] = tasks
-        await module.start()
-    }
-
-    public func stopModule(_ module: any NotchModule) async {
-        cancelTasks(for: module.id)
-        await module.stop()
-        liveActivities.clearModule(module.id)
-    }
-
-    private func cancelTasks(for moduleID: String) {
-        streamTasks[moduleID]?.forEach { $0.cancel() }
-        streamTasks.removeValue(forKey: moduleID)
     }
 
     public var homeCards: [any HomeCardProvider] {
@@ -153,11 +193,13 @@ public final class ModuleRegistry {
     public func tabNeedsAttention(_ tabID: String) -> Bool {
         modules
             .compactMap { $0 as? any TabAttentionProvider }
+            .filter { settings.isModuleEnabled($0.id, defaultValue: $0.isEnabledByDefault) }
             .contains { $0.attentionTabID == tabID && $0.hasAttentionNeeded }
     }
 
     public func peekView(for activity: LiveActivityItem) -> AnyView? {
-        guard let provider = modules.first(where: { $0.id == activity.moduleID }) as? any PeekContentProvider else {
+        guard let provider = modules.first(where: { $0.id == activity.moduleID }) as? any PeekContentProvider,
+              settings.isModuleEnabled(provider.id, defaultValue: provider.isEnabledByDefault) else {
             return nil
         }
         return provider.makePeekView(for: activity.id)

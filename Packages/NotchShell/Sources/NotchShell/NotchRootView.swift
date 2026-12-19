@@ -65,38 +65,37 @@ public struct NotchRootView: View {
 
     private var targetBodySize: CGSize {
         let settings = viewModel.registry.settings
+        let collapsed = NotchGeometry.collapsedSize(
+            metrics: metrics,
+            activityCount: viewModel.registry.liveActivities.visibleActivities.count
+        )
         if let overlay = viewModel.registry.liveActivities.activeOverlay, viewModel.presentation != .expanded {
-            let collapsed = NotchGeometry.collapsedSize(
-                metrics: metrics,
-                activityCount: viewModel.registry.liveActivities.visibleActivities.count
-            )
             let isCompactHUD = overlay.id.hasPrefix("hud-")
             return CGSize(
                 width: max(collapsed.width, isCompactHUD ? 360 : 410),
-                height: metrics.hardwareNotchHeight + (isCompactHUD ? 48 : 136)
+                height: metrics.hardwareNotchHeight + (isCompactHUD ? 48 : 156)
             )
         }
         if viewModel.registry.liveActivities.activeToast != nil && viewModel.presentation != .expanded {
             return CGSize(
-                width: max(metrics.hardwareNotchWidth + 190, 390),
+                width: max(collapsed.width, max(metrics.hardwareNotchWidth + 190, 390)),
                 height: metrics.hardwareNotchHeight + 70
             )
         }
         switch viewModel.presentation {
         case .collapsed:
-            return NotchGeometry.collapsedSize(
-                metrics: metrics,
-                activityCount: viewModel.registry.liveActivities.visibleActivities.count
-            )
+            return collapsed
         case .peek:
             return CGSize(
-                width: max(metrics.hardwareNotchWidth + 190, 390),
+                width: max(collapsed.width, max(metrics.hardwareNotchWidth + 190, 390)),
                 height: metrics.hardwareNotchHeight + 76
             )
         case .expanded:
+            let maxW = max(480, metrics.screenFrame.width - shadowHorizontalPadding * 2 - 24)
+            let maxH = max(300, metrics.screenFrame.height - NotchWindowController.floatingDockReserveHeight - shadowBottomPadding - 48)
             return CGSize(
-                width: max(CGFloat(settings.expandedWidth), 840),
-                height: CGFloat(settings.expandedHeight)
+                width: min(max(CGFloat(settings.expandedWidth), 840), maxW),
+                height: min(max(CGFloat(settings.expandedHeight), 360), maxH)
             )
         }
     }
@@ -110,8 +109,8 @@ public struct NotchRootView: View {
         let preferredOrder: [(id: String, title: String, icon: String)] = [
             ("clipboard", "Clipboard", "doc.on.clipboard"),
             ("terminal", "Terminal", "terminal"),
-            ("process-killer", "Kill", "xmark.octagon"),
-            ("screenshots", "Captures", "photo")
+            ("processes", "Kill", "xmark.octagon"),
+            ("shelf", "Captures", "photo")
         ]
         for entry in preferredOrder {
             if viewModel.registry.tabs.contains(where: { $0.tabID == entry.id }) {
@@ -197,8 +196,26 @@ public struct NotchRootView: View {
         .onHover { hovering in
             handleHoverChange(hovering)
         }
-        .onChange(of: viewModel.registry.liveActivities.visibleActivities) { _, _ in
+        .onDisappear {
+            hoverWorkItem?.cancel()
+            hoverWorkItem = nil
+        }
+        .onChange(of: viewModel.presentation) { _, newState in
+            if newState == .expanded {
+                hoverWorkItem?.cancel()
+                hoverWorkItem = nil
+            }
+        }
+        .onChange(of: viewModel.registry.liveActivities.visibleActivities.count) { _, _ in
             onRequestRelayout()
+        }
+        .onChange(of: viewModel.registry.liveActivities.visibleActivities.first?.id) { _, _ in
+            if viewModel.presentation == .peek {
+                let first = viewModel.registry.liveActivities.visibleActivities.first
+                if first == nil || (first.flatMap { viewModel.registry.peekView(for: $0) } == nil) {
+                    onRequestPeek(false)
+                }
+            }
         }
         .onChange(of: viewModel.registry.liveActivities.activeOverlay?.id) { _, _ in
             onRequestRelayout()
@@ -416,13 +433,16 @@ public struct NotchRootView: View {
                 HStack(spacing: 5) {
                     if primary.priority == .media && primary.isAnimated {
                         AudioEqualizerBars(color: NotchTheme.green)
+                            .layoutPriority(1)
                     } else if primary.priority == .activeAgent && primary.isAnimated {
                         AgentActivityBadge(elapsed: primary.subtitle)
+                            .layoutPriority(1)
                     } else if let subtitle = primary.subtitle {
                         Text(subtitle)
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(accent)
                             .lineLimit(1)
+                            .layoutPriority(1)
                     }
 
                     ForEach(activities.dropFirst()) { extra in
@@ -436,10 +456,12 @@ public struct NotchRootView: View {
                                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(.white.opacity(0.92))
                                     .lineLimit(1)
+                                    .truncationMode(.tail)
                             }
                         }
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2.5)
+                        .frame(maxWidth: 68)
                         .background(Color.white.opacity(0.10), in: Capsule())
                         .overlay {
                             Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
@@ -479,8 +501,34 @@ public struct NotchRootView: View {
                     .lineLimit(1)
                 if primary.priority == .media && primary.isAnimated {
                     AudioEqualizerBars(color: NotchTheme.green)
+                        .layoutPriority(1)
                 } else if primary.priority == .activeAgent && primary.isAnimated {
                     AgentActivityBadge(elapsed: primary.subtitle)
+                        .layoutPriority(1)
+                } else if let subtitle = primary.subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(accent)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                }
+                ForEach(activities.dropFirst()) { extra in
+                    let extraAccent = NotchTheme.accent(named: extra.accentColorName)
+                    HStack(spacing: 3.5) {
+                        Image(systemName: extra.iconSystemName)
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(extraAccent)
+                        if let sub = extra.subtitle ?? Optional(extra.title) {
+                            Text(sub)
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 2)
+                    .frame(maxWidth: 64)
+                    .background(Color.white.opacity(0.10), in: Capsule())
                 }
             } else {
                 Circle()
@@ -512,6 +560,14 @@ public struct NotchRootView: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
+            if let overlay = viewModel.registry.liveActivities.activeOverlay,
+               overlay.priority == .criticalApproval {
+                overlay.viewFactory()
+                    .padding(.horizontal, earPad + 14)
+                    .padding(.bottom, 8)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
             Group {
                 switch viewModel.selectedTabID {
                 case "home":
@@ -534,7 +590,13 @@ public struct NotchRootView: View {
                         }
                     )
                 case "settings":
-                    NotchSettingsView(registry: viewModel.registry, onRelayout: onRequestRelayout)
+                    NotchSettingsView(
+                        registry: viewModel.registry,
+                        onRelayout: onRequestRelayout,
+                        onModuleDisabled: { tabID in
+                            viewModel.detachManager.reattach(tabID: tabID)
+                        }
+                    )
                 default:
                     if let tab = viewModel.registry.tabs.first(where: { $0.tabID == viewModel.selectedTabID }) {
                         tab.makeTabView()
@@ -615,7 +677,7 @@ public struct NotchRootView: View {
                 .frame(width: cameraSafeGap, height: 28)
 
             // RIGHT WING: Live quota pills (on Agents) + compact NotchClippy-style icons
-            HStack(spacing: 6) {
+            HStack(spacing: 4.5) {
                 if viewModel.selectedTabID == "ai" {
                     ForEach(viewModel.registry.headerQuotaBadges.prefix(2)) { badge in
                         Button {
@@ -623,15 +685,15 @@ public struct NotchRootView: View {
                                 aiSubView = (aiSubView == 1) ? 0 : 1
                             }
                         } label: {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 3) {
                                 Text(badge.label)
                                     .foregroundStyle(NotchTheme.textSecondary)
                                 Text("\(badge.percent)%")
                                     .foregroundStyle(badge.ratio >= 0.85 ? NotchTheme.amber : .white)
                             }
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .padding(.horizontal, 7.5)
-                            .padding(.vertical, 4)
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 3.5)
                             .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
                         .buttonStyle(.plain)
@@ -714,6 +776,7 @@ public struct NotchRootView: View {
                 }
             }
             .frame(width: sideWingWidth, alignment: .trailing)
+            .clipped()
         }
         .frame(height: 30)
     }
@@ -872,44 +935,77 @@ public struct NotchRootView: View {
 
     private func detachCurrentTab() {
         let id = viewModel.selectedTabID
+        let settings = viewModel.registry.settings
         switch id {
         case "home":
-            viewModel.detachManager.toggleDetach(tabID: "home", title: "Home", iconSystemName: "square.grid.2x2", content: AnyView(homeGridView))
+            let detachedHome = ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 10)], spacing: 10) {
+                    ForEach(viewModel.registry.homeCards, id: \.id) { provider in
+                        BentoCardSurface {
+                            provider.makeHomeCardView()
+                        }
+                    }
+                }
+                .padding(12)
+            }
+            viewModel.detachManager.toggleDetach(tabID: "home", title: "Home", iconSystemName: "square.grid.2x2", settings: settings, content: AnyView(detachedHome))
         case "ai":
-            viewModel.detachManager.toggleDetach(tabID: "ai", title: "Agents & AI", iconSystemName: "sparkles", content: AnyView(aiAgentsHubView))
+            viewModel.detachManager.toggleDetach(tabID: "ai", title: "Agents & AI", iconSystemName: "sparkles", settings: settings, content: AnyView(aiAgentsHubView))
+        case "tools":
+            let toolsContent = NotchToolsView(
+                registry: viewModel.registry,
+                onSelectTab: { tabID in
+                    onRequestExpand(tabID)
+                },
+                onToggleLook: {
+                    withAnimation(NotchTheme.snappySpring) {
+                        viewModel.registry.settings.appearanceMode = (appearance == .black) ? .liquidGlass : .black
+                    }
+                }
+            )
+            viewModel.detachManager.toggleDetach(tabID: "tools", title: "Tools", iconSystemName: "square.grid.2x2", settings: settings, content: AnyView(toolsContent))
         case "settings":
             viewModel.detachManager.toggleDetach(
                 tabID: "settings",
                 title: "Settings",
                 iconSystemName: "gearshape",
+                settings: settings,
                 content: AnyView(NotchSettingsView(registry: viewModel.registry, onRelayout: onRequestRelayout))
             )
         default:
             if let tab = viewModel.registry.tabs.first(where: { $0.tabID == id }) {
-                viewModel.detachManager.toggleDetach(tabID: tab.tabID, title: tab.tabTitle, iconSystemName: tab.tabIcon, content: tab.makeTabView())
+                viewModel.detachManager.toggleDetach(tabID: tab.tabID, title: tab.tabTitle, iconSystemName: tab.tabIcon, settings: settings, content: tab.makeTabView())
             }
         }
     }
 
     private func handleHoverChange(_ hovering: Bool) {
         hoverWorkItem?.cancel()
+        hoverWorkItem = nil
+
+        if !hovering {
+            if viewModel.presentation == .peek {
+                onRequestPeek(false)
+            }
+            return
+        }
+
         guard viewModel.presentation != .expanded else { return }
         guard viewModel.registry.settings.hoverToOpenEnabled else { return }
         guard viewModel.registry.liveActivities.activeToast == nil else { return }
+        guard viewModel.registry.liveActivities.activeOverlay == nil else { return }
 
-        if hovering {
-            let work = DispatchWorkItem {
-                guard viewModel.presentation == .collapsed else { return }
-                if let first = viewModel.registry.liveActivities.visibleActivities.first,
-                   viewModel.registry.peekView(for: first) != nil {
-                    onRequestPeek(true)
-                }
+        let work = DispatchWorkItem {
+            guard viewModel.presentation == .collapsed,
+                  viewModel.registry.liveActivities.activeToast == nil,
+                  viewModel.registry.liveActivities.activeOverlay == nil else { return }
+            if let first = viewModel.registry.liveActivities.visibleActivities.first,
+               viewModel.registry.peekView(for: first) != nil {
+                onRequestPeek(true)
             }
-            hoverWorkItem = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
-        } else if viewModel.presentation == .peek {
-            onRequestPeek(false)
         }
+        hoverWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
     }
 }
 
@@ -955,7 +1051,7 @@ private struct HeaderCircleButton: View {
             Image(systemName: icon)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(active ? (activeTint == .white ? .white : activeTint) : .white.opacity(isHovering ? 0.95 : 0.72))
-                .frame(width: 26, height: 26)
+                .frame(width: 24, height: 24)
                 .background(
                     active
                         ? (activeTint == .white ? Color.white.opacity(0.22) : activeTint.opacity(0.24))
