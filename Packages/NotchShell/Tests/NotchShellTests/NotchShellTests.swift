@@ -79,14 +79,14 @@ struct NotchShellTests {
         #expect(vm.currentTabRequiresKeyFocus)
     }
 
-    @Test("NotchFullscreenDetector distinguishes Desktop Space from Native and Borderless Full-Screen")
+    @Test("NotchFullscreenDetector hides only for video/immersive fullscreen, not regular Chrome or iTerm2 Spaces")
     func fullscreenDetectorScenarios() {
         let screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
         let ownPID: pid_t = 999
 
-        // 1. Normal Desktop Space: maximized Chrome below notch + visible layer-25 menu bar items -> NOT fullscreen
+        // 1. Normal Desktop Space: maximized Chrome below notch + visible layer-25 menu bar items -> NOT hidden
         let desktopWindows = [
-            OnScreenWindowSnapshot(ownerName: "ControlCenter", ownerPID: 100, layer: 25, bounds: CGRect(x: 1300, y: 0, width: 170, height: 33)),
+            OnScreenWindowSnapshot(ownerName: "Control Center", ownerPID: 100, layer: 25, bounds: CGRect(x: 1300, y: 0, width: 170, height: 33)),
             OnScreenWindowSnapshot(ownerName: "Window Server", ownerPID: 1, layer: 24, bounds: CGRect(x: 0, y: 0, width: 1470, height: 33)),
             OnScreenWindowSnapshot(ownerName: "Google Chrome", ownerPID: 200, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923))
         ]
@@ -95,40 +95,98 @@ struct NotchShellTests {
             targetScreenFrame: screen,
             topBarHeight: 33,
             globalMenuBarAutoHide: false,
+            displaySleepAssertionPIDs: [200],
             ownPID: ownPID
         ))
 
-        // 2. Native macOS Full-Screen Space (e.g. Chrome/YouTube): layer-26 fullscreen top strip + below-notch window -> FULLSCREEN
-        let nativeFullscreenWindows = [
-            OnScreenWindowSnapshot(ownerName: "Google Chrome", ownerPID: 200, layer: 26, bounds: CGRect(x: 0, y: 0, width: 1470, height: 33)),
+        // 2. Normal Chrome browsing in macOS green-button Full-Screen Space (tabs at y=+33, toolbar at y=+74) -> NOT hidden!
+        let chromeRegularSpaceWindows = [
+            OnScreenWindowSnapshot(ownerName: "Google Chrome", ownerPID: 200, layer: 26, alpha: 0.0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 33)),
             OnScreenWindowSnapshot(ownerName: "Window Server", ownerPID: 1, layer: 24, bounds: CGRect(x: 0, y: 0, width: 1470, height: 33)),
+            OnScreenWindowSnapshot(ownerName: "Google Chrome", ownerPID: 200, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 41)),
+            OnScreenWindowSnapshot(ownerName: "Google Chrome", ownerPID: 200, layer: 0, bounds: CGRect(x: 0, y: 74, width: 1470, height: 80)),
             OnScreenWindowSnapshot(ownerName: "Google Chrome", ownerPID: 200, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923))
         ]
-        #expect(NotchFullscreenDetector.evaluate(
-            windows: nativeFullscreenWindows,
+        #expect(!NotchFullscreenDetector.evaluate(
+            windows: chromeRegularSpaceWindows,
+            targetScreenFrame: screen,
+            topBarHeight: 33,
+            globalMenuBarAutoHide: false,
+            displaySleepAssertionPIDs: [200],
+            ownPID: ownPID
+        ))
+
+        // 3. iTerm2 in macOS Full-Screen Space -> NOT hidden!
+        let itermSpaceWindows = [
+            OnScreenWindowSnapshot(ownerName: "iTerm2", ownerPID: 250, layer: 26, alpha: 0.0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 33)),
+            OnScreenWindowSnapshot(ownerName: "Window Server", ownerPID: 1, layer: 24, bounds: CGRect(x: 0, y: 0, width: 1470, height: 33)),
+            OnScreenWindowSnapshot(ownerName: "iTerm2", ownerPID: 250, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923))
+        ]
+        #expect(!NotchFullscreenDetector.evaluate(
+            windows: itermSpaceWindows,
             targetScreenFrame: screen,
             topBarHeight: 33,
             globalMenuBarAutoHide: false,
             ownPID: ownPID
         ))
 
-        // 3. Borderless full-screen video (covers 100% of display including top 33px) -> FULLSCREEN even with global menu bar auto-hide
-        let borderlessFullscreenWindows = [
-            OnScreenWindowSnapshot(ownerName: "VLC", ownerPID: 300, layer: 0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 956))
+        // 4. Chrome YouTube [ ] Video Full-Screen: tab strip slid to y=-73 & toolbar to y=-113 -> HIDDEN!
+        let chromeVideoFullscreenWindows = [
+            OnScreenWindowSnapshot(ownerName: "Google Chrome", ownerPID: 200, layer: 26, alpha: 0.0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 33)),
+            OnScreenWindowSnapshot(ownerName: "Window Server", ownerPID: 1, layer: 24, bounds: CGRect(x: 0, y: 0, width: 1470, height: 33)),
+            OnScreenWindowSnapshot(ownerName: "Google Chrome", ownerPID: 200, layer: 0, bounds: CGRect(x: 0, y: -73, width: 1470, height: 41)),
+            OnScreenWindowSnapshot(ownerName: "Google Chrome", ownerPID: 200, layer: 0, bounds: CGRect(x: 0, y: -113, width: 1470, height: 81)),
+            OnScreenWindowSnapshot(ownerName: "Google Chrome", ownerPID: 200, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923))
         ]
         #expect(NotchFullscreenDetector.evaluate(
-            windows: borderlessFullscreenWindows,
+            windows: chromeVideoFullscreenWindows,
+            targetScreenFrame: screen,
+            topBarHeight: 33,
+            globalMenuBarAutoHide: false,
+            ownPID: ownPID
+        ))
+
+        // 5. Dedicated media player (VLC) in fullscreen Space & Safari fullscreen video with display sleep assertion -> HIDDEN!
+        let vlcFullscreen = [
+            OnScreenWindowSnapshot(ownerName: "VLC", ownerPID: 300, layer: 26, alpha: 0.0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 33)),
+            OnScreenWindowSnapshot(ownerName: "VLC", ownerPID: 300, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923))
+        ]
+        #expect(NotchFullscreenDetector.evaluate(
+            windows: vlcFullscreen,
+            targetScreenFrame: screen,
+            topBarHeight: 33,
+            globalMenuBarAutoHide: false,
+            ownPID: ownPID
+        ))
+
+        let safariVideoFullscreen = [
+            OnScreenWindowSnapshot(ownerName: "Safari", ownerPID: 400, layer: 26, alpha: 0.0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 33)),
+            OnScreenWindowSnapshot(ownerName: "Safari", ownerPID: 400, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 923))
+        ]
+        #expect(NotchFullscreenDetector.evaluate(
+            windows: safariVideoFullscreen,
+            targetScreenFrame: screen,
+            topBarHeight: 33,
+            globalMenuBarAutoHide: false,
+            displaySleepAssertionPIDs: [400],
+            ownPID: ownPID
+        ))
+
+        // 6. Borderless full-bleed video/game (covers 100% including top 33px) -> HIDDEN, and second-display fullscreen doesn't hide screen 0
+        let borderlessFullscreen = [
+            OnScreenWindowSnapshot(ownerName: "IINA", ownerPID: 350, layer: 0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 956))
+        ]
+        #expect(NotchFullscreenDetector.evaluate(
+            windows: borderlessFullscreen,
             targetScreenFrame: screen,
             topBarHeight: 33,
             globalMenuBarAutoHide: true,
             ownPID: ownPID
         ))
 
-        // 4. Fullscreen app on a SECOND display does NOT hide the notch on screen 0
         let secondDisplayFullscreen = [
-            OnScreenWindowSnapshot(ownerName: "ControlCenter", ownerPID: 100, layer: 25, bounds: CGRect(x: 1300, y: 0, width: 170, height: 33)),
-            OnScreenWindowSnapshot(ownerName: "Safari", ownerPID: 400, layer: 26, bounds: CGRect(x: 1470, y: 0, width: 2560, height: 24)),
-            OnScreenWindowSnapshot(ownerName: "Safari", ownerPID: 400, layer: 0, bounds: CGRect(x: 1470, y: 0, width: 2560, height: 1440))
+            OnScreenWindowSnapshot(ownerName: "Control Center", ownerPID: 100, layer: 25, bounds: CGRect(x: 1300, y: 0, width: 170, height: 33)),
+            OnScreenWindowSnapshot(ownerName: "VLC", ownerPID: 300, layer: 0, bounds: CGRect(x: 1470, y: 0, width: 2560, height: 1440))
         ]
         #expect(!NotchFullscreenDetector.evaluate(
             windows: secondDisplayFullscreen,

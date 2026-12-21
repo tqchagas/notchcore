@@ -165,11 +165,9 @@ public final class NotchWindowController: NSObject {
         let settings = viewModel.registry.settings
         panel.sharingType = settings.hideFromScreenCapture ? .none : .readOnly
 
-        let hideInFullscreen = settings.hideInFullscreen && !allowExpandedOverrideInFullscreen
-        var behavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-        if !hideInFullscreen {
-            behavior.insert(.fullScreenAuxiliary)
-        }
+        // Keep `.fullScreenAuxiliary` so NotchCore remains visible on regular macOS Full-Screen app Spaces
+        // (e.g. Chrome browsing, iTerm2, IDEs). Video/immersive fullscreen hides explicitly via `orderOut(nil)`.
+        let behavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         if panel.collectionBehavior != behavior {
             panel.collectionBehavior = behavior
         }
@@ -351,9 +349,7 @@ public final class NotchWindowController: NSObject {
         // Crucial: disable AppKit window shadow so macOS never draws a rectangular frame around the notch
         panel.hasShadow = false
         panel.level = .statusBar + 3
-        panel.collectionBehavior = viewModel.registry.settings.hideInFullscreen
-            ? [.canJoinAllSpaces, .stationary, .ignoresCycle]
-            : [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         panel.hidesOnDeactivate = false
         panel.isMovable = false
         panel.sharingType = viewModel.registry.settings.hideFromScreenCapture ? .none : .readOnly

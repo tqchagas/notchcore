@@ -286,17 +286,24 @@ struct NotchSettingsView: View {
                 }
             }
 
-            Toggle("Hide Notch in Full Screen", isOn: Binding(
+            Toggle(isOn: Binding(
                 get: { registry.settings.hideInFullscreen },
                 set: {
                     registry.settings.hideInFullscreen = $0
                     onRelayout()
                 }
-            ))
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Hide Notch in Full-Screen Video")
+                        .font(.callout)
+                        .foregroundStyle(.white.opacity(0.9))
+                    Text("Auto-hides on fullscreen YouTube, media players & games while staying visible in regular app Spaces.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(NotchTheme.textSecondary)
+                }
+            }
             .toggleStyle(.switch)
             .controlSize(.small)
-            .font(.callout)
-            .foregroundStyle(.white.opacity(0.9))
 
             Toggle("Hide from Screen Capture", isOn: Binding(
                 get: { registry.settings.hideFromScreenCapture },

@@ -1,17 +1,20 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import IOKit.pwr_mgt
 
 public struct OnScreenWindowSnapshot: Equatable, Sendable {
     public let ownerName: String
     public let ownerPID: pid_t
     public let layer: Int
+    public let alpha: Double
     public let bounds: CGRect
 
-    public init(ownerName: String, ownerPID: pid_t, layer: Int, bounds: CGRect) {
+    public init(ownerName: String, ownerPID: pid_t, layer: Int, alpha: Double = 1.0, bounds: CGRect) {
         self.ownerName = ownerName
         self.ownerPID = ownerPID
         self.layer = layer
+        self.alpha = alpha
         self.bounds = bounds
     }
 }
@@ -21,14 +24,59 @@ public enum NotchFullscreenDetector {
         "Window Server",
         "Dock",
         "Wallpaper",
+        "Control Center",
         "ControlCenter",
         "SystemUIServer",
         "NotificationCenter",
         "Spotlight"
     ]
 
-    /// Detects whether `screen` is currently presenting a full-screen Space or borderless full-screen app/video.
-    /// Uses only geometry/layer metadata from `CGWindowListCopyWindowInfo` (no Screen Recording permission needed).
+    private static let chromiumBrowsers: Set<String> = [
+        "Google Chrome",
+        "Google Chrome Canary",
+        "Google Chrome Beta",
+        "Chromium",
+        "Brave Browser",
+        "Microsoft Edge",
+        "Arc",
+        "Vivaldi",
+        "Opera",
+        "Dia",
+        "Comet"
+    ]
+
+    private static let nonChromiumBrowsers: Set<String> = [
+        "Safari",
+        "Safari Technology Preview",
+        "Firefox",
+        "Firefox Developer Edition",
+        "Zen",
+        "Zen Browser",
+        "Orion"
+    ]
+
+    private static let dedicatedMediaPlayers: Set<String> = [
+        "VLC",
+        "IINA",
+        "QuickTime Player",
+        "TV",
+        "mpv",
+        "Infuse",
+        "Movist",
+        "Movist Pro",
+        "Elmedia Player",
+        "Plex",
+        "Stremio",
+        "Jellyfin Media Player",
+        "Kodi",
+        "Netflix",
+        "Prime Video"
+    ]
+
+    /// Detects whether `screen` is currently presenting **immersive / video fullscreen**
+    /// (e.g., YouTube `[ ]` video fullscreen, VLC/IINA/QuickTime fullscreen, full-bleed games/presentations)
+    /// while intentionally returning `false` for normal browsing or coding inside regular macOS Full-Screen Spaces
+    /// (such as Chrome with visible tabs/toolbar or iTerm2/Xcode).
     @MainActor
     public static func isScreenInFullscreen(_ screen: NSScreen) -> Bool {
         guard let rawList = CGWindowListCopyWindowInfo(
@@ -66,20 +114,24 @@ public enum NotchFullscreenDetector {
             let owner = entry[kCGWindowOwnerName as String] as? String ?? ""
             let pid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
             let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
             return OnScreenWindowSnapshot(
                 ownerName: owner,
                 ownerPID: pid,
                 layer: layer,
+                alpha: alpha,
                 bounds: CGRect(x: x, y: y, width: w, height: h)
             )
         }
 
         let globalMenuBarAutoHide = UserDefaults.standard.bool(forKey: "_HIHideMenuBar")
+        let displaySleepPIDs = activeDisplaySleepAssertionPIDs()
         return evaluate(
             windows: snapshots,
             targetScreenFrame: quartzFrame,
             topBarHeight: topBarHeight,
             globalMenuBarAutoHide: globalMenuBarAutoHide,
+            displaySleepAssertionPIDs: displaySleepPIDs,
             ownPID: ProcessInfo.processInfo.processIdentifier
         )
     }
@@ -89,6 +141,7 @@ public enum NotchFullscreenDetector {
         targetScreenFrame: CGRect,
         topBarHeight: CGFloat,
         globalMenuBarAutoHide: Bool,
+        displaySleepAssertionPIDs: Set<pid_t> = [],
         ownPID: pid_t
     ) -> Bool {
         let screenW = targetScreenFrame.width
@@ -97,21 +150,20 @@ public enum NotchFullscreenDetector {
 
         let tolerance: CGFloat = 4.0
         var hasStatusBarOnScreen = false
-        var hasUsableFullAppWindow = false
+        var fullscreenSpaceOwners: Set<pid_t> = []
+        var usableFullAppOwners: [(pid: pid_t, name: String)] = []
+        var hiddenToolbarOwners: Set<pid_t> = []
 
         for w in windows {
             if w.ownerPID == ownPID { continue }
 
-            // Check whether this window belongs horizontally to the target display.
             let intersection = w.bounds.intersection(targetScreenFrame)
-            let onTargetDisplay: Bool
-            if !intersection.isNull && intersection.width > 1 && intersection.height > 1 {
-                onTargetDisplay = true
-            } else {
-                // Full-screen hidden titlebars can sit just above targetScreenFrame.minY (same X span).
-                let xOverlap = min(w.bounds.maxX, targetScreenFrame.maxX) - max(w.bounds.minX, targetScreenFrame.minX)
-                onTargetDisplay = xOverlap >= screenW * 0.8 && w.bounds.maxY <= targetScreenFrame.minY && w.bounds.maxY >= targetScreenFrame.minY - 140
-            }
+            let horizontallyMatches = (min(w.bounds.maxX, targetScreenFrame.maxX) - max(w.bounds.minX, targetScreenFrame.minX)) >= screenW * 0.8
+            let isSlidAboveTop = horizontallyMatches
+                && w.bounds.maxY <= targetScreenFrame.minY + 1
+                && w.bounds.maxY >= targetScreenFrame.minY - 220
+
+            let onTargetDisplay = (!intersection.isNull && intersection.width > 1 && intersection.height > 1) || isSlidAboveTop
             guard onTargetDisplay else { continue }
 
             // Menu bar status items sit at kCGStatusWindowLevel (25) inside the top bar strip.
@@ -122,40 +174,90 @@ public enum NotchFullscreenDetector {
 
             if ignoredOwners.contains(w.ownerName) { continue }
 
-            // Signal 1: Native macOS Full-Screen Space overlay/backdrop strip at layer 26
-            // (AppKit creates a full-width NSMainMenuWindowLevel+2 strip at top of fullscreen Spaces).
+            // Track native macOS Full-Screen Space owners (layer 26 top overlay strip).
             if w.layer == 26
                 && w.bounds.width >= screenW - tolerance
                 && abs(w.bounds.minY - targetScreenFrame.minY) <= tolerance {
-                return true
+                fullscreenSpaceOwners.insert(w.ownerPID)
+                continue
             }
 
-            // Signal 2: Borderless full-screen app/video covering 100% of the target display
-            // (including the menu bar / notch top strip — never true for regular desktop windows).
-            if w.layer >= 0 && w.layer < 25
+            // Track Chromium/browser toolbar/tab strips slid off-screen above the top edge during video/content fullscreen.
+            if isSlidAboveTop
+                && w.layer == 0
+                && w.alpha > 0.01
                 && w.bounds.width >= screenW - tolerance
+                && w.bounds.height >= 24 && w.bounds.height <= 180 {
+                hiddenToolbarOwners.insert(w.ownerPID)
+                continue
+            }
+
+            guard w.layer >= 0 && w.layer < 25, w.alpha > 0.01 else { continue }
+
+            // Rule 1: True full-bleed immersive fullscreen covering 100% of the display including the top notch/menu bar
+            // (games, borderless video players, Keynote presentations, full-bleed HTML5 fullscreen).
+            if w.bounds.width >= screenW - tolerance
                 && w.bounds.height >= screenH - tolerance
                 && abs(w.bounds.minX - targetScreenFrame.minX) <= tolerance
                 && abs(w.bounds.minY - targetScreenFrame.minY) <= tolerance {
                 return true
             }
 
-            // Track full-width, full-usable-height app windows (macOS "Scale to fit below built-in camera" fullscreen).
-            if w.layer >= 0 && w.layer < 25
-                && w.bounds.width >= screenW - tolerance
+            // Track apps filling the full below-notch usable area (macOS "Scale to fit below built-in camera").
+            if w.bounds.width >= screenW - tolerance
                 && w.bounds.height >= (screenH - topBarHeight - tolerance)
                 && abs(w.bounds.minX - targetScreenFrame.minX) <= tolerance {
-                hasUsableFullAppWindow = true
+                usableFullAppOwners.append((w.ownerPID, w.ownerName))
             }
         }
 
-        // Signal 3: On a normal Desktop Space (without global menu bar auto-hide), layer-25 status bar
-        // items are visible. In Full-Screen Spaces (or fullscreen video), status bar items disappear
-        // while the fullscreen app fills the entire usable display below the notch.
-        if !globalMenuBarAutoHide && !hasStatusBarOnScreen && hasUsableFullAppWindow {
-            return true
+        let inFullscreenSpace = !fullscreenSpaceOwners.isEmpty || (!globalMenuBarAutoHide && !hasStatusBarOnScreen)
+        guard inFullscreenSpace else { return false }
+
+        for owner in usableFullAppOwners {
+            let isSpaceOwner = fullscreenSpaceOwners.isEmpty || fullscreenSpaceOwners.contains(owner.pid)
+            guard isSpaceOwner else { continue }
+
+            // Rule 2: Dedicated video/media players in fullscreen always hide the notch.
+            if dedicatedMediaPlayers.contains(owner.name) {
+                return true
+            }
+
+            // Rule 3: Chromium browsers (Chrome, Brave, Edge, Arc, etc.) — hide ONLY when content/video fullscreen
+            // slides the tab/address toolbar off-screen above the top edge (normal browsing keeps toolbar visible at y >= 33).
+            if chromiumBrowsers.contains(owner.name) {
+                if hiddenToolbarOwners.contains(owner.pid) {
+                    return true
+                }
+                continue
+            }
+
+            // Rule 4: Safari / Firefox / other browsers in a Full-Screen Space while actively holding a display-sleep
+            // video assertion (e.g. fullscreen YouTube/Netflix playback).
+            if nonChromiumBrowsers.contains(owner.name) && displaySleepAssertionPIDs.contains(owner.pid) {
+                return true
+            }
         }
 
         return false
+    }
+
+    private static func activeDisplaySleepAssertionPIDs() -> Set<pid_t> {
+        var unmanaged: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsByProcess(&unmanaged) == kIOReturnSuccess,
+              let dict = unmanaged?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else {
+            return []
+        }
+        var pids = Set<pid_t>()
+        for (pidNum, assertions) in dict {
+            for assertion in assertions {
+                let type = assertion[kIOPMAssertionTypeKey as String] as? String ?? ""
+                if type.contains("DisplaySleep") {
+                    pids.insert(pidNum.int32Value)
+                    break
+                }
+            }
+        }
+        return pids
     }
 }
