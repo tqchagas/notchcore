@@ -98,6 +98,31 @@ public struct PaletteClipboardHit: Identifiable, Sendable {
     }
 }
 
+public struct PaletteScreenshotHit: Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    public let subtitle: String
+    public let copy: @MainActor @Sendable () -> Void
+    public let pin: @MainActor @Sendable () -> Void
+    public let revealInFinder: @MainActor @Sendable () -> Void
+
+    public init(
+        id: String,
+        title: String,
+        subtitle: String,
+        copy: @escaping @MainActor @Sendable () -> Void,
+        pin: @escaping @MainActor @Sendable () -> Void,
+        revealInFinder: @escaping @MainActor @Sendable () -> Void
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.copy = copy
+        self.pin = pin
+        self.revealInFinder = revealInFinder
+    }
+}
+
 public struct PaletteProcessHit: Identifiable, Sendable {
     public let id: Int32
     public let name: String
@@ -144,9 +169,13 @@ public final class CommandPaletteModule: NotchTabProvider, ToastProvider, Settin
     public var actionsProvider: (() -> [PaletteAction])?
     public var clipboardSearchProvider: ((String) -> [(title: String, copy: () -> Void)])?
     public var clipboardItemsProvider: ((String, Int) -> [PaletteClipboardHit])?
+    public var screenshotActionsProvider: (() -> [PaletteAction])?
+    public var screenshotItemsProvider: ((String, Int) -> [PaletteScreenshotHit])?
     public var processSearchProvider: ((String) -> [PaletteProcessHit])?
     public var onEnterKillMode: (() -> Void)?
+    public var onEnterScreenshotMode: (() -> Void)?
     public var onOpenClipboardTab: (() -> Void)?
+    public var onOpenScreenshotTab: (() -> Void)?
     public var onRequestCollapse: (() -> Void)?
     public var onCollapseAndRestoreApp: (() -> Void)?
 
@@ -233,6 +262,52 @@ public final class CommandPaletteModule: NotchTabProvider, ToastProvider, Settin
         let isClipPrefix = head == "cb" || (head.count >= 3 && "clipboard".hasPrefix(head))
         guard isClipPrefix else { return nil }
         return parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
+    }
+
+    /// Detects Raycast-style screenshot prefixes (`screenshot`, `shot`, `ss`, `capture`, `captura`, `print`, and common typos)
+    /// and returns the optional filter query (e.g. `window`, `full`, `area`, or a capture filename).
+    nonisolated public static func parseScreenshotQuery(_ rawQuery: String) -> String? {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+        guard let head = parts.first?.lowercased() else { return nil }
+
+        let exactAliases: Set<String> = [
+            "ss", "shot", "shots", "print", "printscreen",
+            "sceenshot", "scheenshot", "screnshot", "screenshoot", "screeshot"
+        ]
+        let isScreenshotPrefix = exactAliases.contains(head)
+            || (head.count >= 4 && "screenshots".hasPrefix(head))
+            || (head.count >= 4 && "captures".hasPrefix(head))
+            || (head.count >= 4 && "capturas".hasPrefix(head))
+            || (head.count >= 5 && "sceenshot".hasPrefix(head))
+            || (head.count >= 5 && "scheenshot".hasPrefix(head))
+
+        guard isScreenshotPrefix else { return nil }
+        return parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
+    }
+
+    public func resolvedScreenshotActions(filter: String) -> [PaletteAction] {
+        let all = screenshotActionsProvider?() ?? []
+        let trimmed = filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return all }
+        return all.filter {
+            $0.title.lowercased().contains(trimmed) || $0.subtitle.lowercased().contains(trimmed)
+        }
+    }
+
+    public func resolvedScreenshotHits(filter: String, limit: Int) -> [PaletteScreenshotHit] {
+        screenshotItemsProvider?(filter, limit) ?? []
+    }
+
+    public func copyScreenshotHit(_ hit: PaletteScreenshotHit) {
+        hit.copy()
+        query = ""
+        if let onCollapseAndRestoreApp {
+            onCollapseAndRestoreApp()
+        } else {
+            onRequestCollapse?()
+        }
     }
 
     public func copyClipboardHit(_ hit: PaletteClipboardHit) {
@@ -383,20 +458,24 @@ private struct CommandPaletteTabView: View {
         let killArg = isKillCommand ? String(trimmedQuery.dropFirst(4)).trimmingCharacters(in: .whitespaces) : nil
         let clipboardModeFilter = isKillCommand ? nil : CommandPaletteModule.parseClipboardQuery(trimmedQuery)
         let isClipboardMode = clipboardModeFilter != nil
+        let screenshotModeFilter = (isKillCommand || isClipboardMode) ? nil : CommandPaletteModule.parseScreenshotQuery(trimmedQuery)
+        let isScreenshotMode = screenshotModeFilter != nil
 
         let processHits = isKillCommand ? (module.processSearchProvider?(killArg ?? "") ?? []) : []
+        let screenshotActions = isScreenshotMode ? module.resolvedScreenshotActions(filter: screenshotModeFilter ?? "") : []
+        let screenshotHits = isScreenshotMode ? module.resolvedScreenshotHits(filter: screenshotModeFilter ?? "", limit: 8) : []
         let clipboardHits: [PaletteClipboardHit] = {
             if let clipFilter = clipboardModeFilter {
                 return module.resolvedClipboardHits(filter: clipFilter, limit: 12)
             }
-            if !isKillCommand && trimmedQuery.count >= 2 {
+            if !isKillCommand && !isScreenshotMode && trimmedQuery.count >= 2 {
                 return module.resolvedClipboardHits(filter: trimmedQuery, limit: 4)
             }
             return []
         }()
-        let matchedLinks = (isKillCommand || isClipboardMode) ? [] : module.matchQuicklinks(for: module.query)
-        let matchedApps = (isKillCommand || isClipboardMode) ? [] : module.matchApps(for: module.query)
-        let matchedActions = (isKillCommand || isClipboardMode) ? [] : module.matchActions(for: module.query)
+        let matchedLinks = (isKillCommand || isClipboardMode || isScreenshotMode) ? [] : module.matchQuicklinks(for: module.query)
+        let matchedApps = (isKillCommand || isClipboardMode || isScreenshotMode) ? [] : module.matchApps(for: module.query)
+        let matchedActions = (isKillCommand || isClipboardMode || isScreenshotMode) ? [] : module.matchActions(for: module.query)
 
         // Build ordered selectable rows matching visual order for ↑ / ↓ / ↩ keyboard navigation (Raycast UX).
         var orderedEntries: [SelectableEntry] = []
@@ -404,6 +483,18 @@ private struct CommandPaletteTabView: View {
             for hit in clipboardHits {
                 orderedEntries.append(SelectableEntry(id: "clip-\(hit.id)") {
                     module.copyClipboardHit(hit)
+                })
+            }
+        } else if isScreenshotMode {
+            for action in screenshotActions {
+                orderedEntries.append(SelectableEntry(id: "shot-act-\(action.id)") {
+                    action.run()
+                    module.query = ""
+                })
+            }
+            for hit in screenshotHits {
+                orderedEntries.append(SelectableEntry(id: "shot-hit-\(hit.id)") {
+                    module.copyScreenshotHit(hit)
                 })
             }
         } else {
@@ -448,9 +539,9 @@ private struct CommandPaletteTabView: View {
 
         return VStack(spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: isClipboardMode ? "doc.on.clipboard.fill" : "magnifyingglass")
-                    .foregroundStyle(isClipboardMode ? NotchTheme.purple : .white.opacity(0.6))
-                TextField("Type clipboard, calc (15% de 890), kill <app>, quicklinks, apps…", text: $module.query)
+                Image(systemName: isClipboardMode ? "doc.on.clipboard.fill" : (isScreenshotMode ? "camera.viewfinder" : "magnifyingglass"))
+                    .foregroundStyle(isClipboardMode ? NotchTheme.purple : (isScreenshotMode ? NotchTheme.cyan : .white.opacity(0.6)))
+                TextField("Type screenshot, clipboard, calc (15% de 890), kill <app>, quicklinks, apps…", text: $module.query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .foregroundStyle(.white)
@@ -470,6 +561,9 @@ private struct CommandPaletteTabView: View {
                             orderedEntries[clampedSelection].run()
                         } else if isClipboardMode {
                             module.onOpenClipboardTab?()
+                            module.query = ""
+                        } else if isScreenshotMode {
+                            module.onOpenScreenshotTab?()
                             module.query = ""
                         }
                     }
@@ -540,6 +634,134 @@ private struct CommandPaletteTabView: View {
                                         module.copyClipboardHit(hit)
                                     }
                                     .id(rowID)
+                                }
+                            }
+                        }
+
+                        if isScreenshotMode {
+                            HStack {
+                                sectionHeader(
+                                    (screenshotModeFilter?.isEmpty == false)
+                                        ? "Screenshot Options — \"\(screenshotModeFilter!)\" (↩ Run)"
+                                        : "Screenshot Options (↑↓ Select • ↩ Run)"
+                                )
+                                Spacer()
+                                if let openShelf = module.onOpenScreenshotTab {
+                                    Button("Captures Shelf") {
+                                        module.query = ""
+                                        openShelf()
+                                    }
+                                    .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.cyan))
+                                }
+                            }
+
+                            if screenshotActions.isEmpty && screenshotHits.isEmpty {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "camera.viewfinder")
+                                        .foregroundStyle(NotchTheme.textTertiary)
+                                    Text("No screenshot options or captures matching \"\(screenshotModeFilter ?? "")\"")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(NotchTheme.textSecondary)
+                                }
+                                .padding(.vertical, 10)
+                            } else {
+                                ForEach(screenshotActions) { action in
+                                    let rowID = "shot-act-\(action.id)"
+                                    paletteRow(
+                                        icon: action.iconSystemName,
+                                        tint: NotchTheme.cyan,
+                                        title: action.title,
+                                        subtitle: action.subtitle,
+                                        badge: "Run ↩",
+                                        isSelected: selectedRowID == rowID
+                                    ) {
+                                        action.run()
+                                        module.query = ""
+                                    }
+                                    .id(rowID)
+                                }
+
+                                if !screenshotHits.isEmpty {
+                                    sectionHeader("Recent Captures (↩ Copy • Pin • Finder)")
+                                    ForEach(screenshotHits) { hit in
+                                        let rowID = "shot-hit-\(hit.id)"
+                                        let isSel = selectedRowID == rowID
+                                        HStack(spacing: 10) {
+                                            Button {
+                                                module.copyScreenshotHit(hit)
+                                            } label: {
+                                                HStack(spacing: 10) {
+                                                    Image(systemName: "photo.fill")
+                                                        .font(.system(size: 12, weight: .semibold))
+                                                        .foregroundStyle(NotchTheme.cyan)
+                                                        .frame(width: 28, height: 28)
+                                                        .background(NotchTheme.cyan.opacity(isSel ? 0.28 : 0.18), in: RoundedRectangle(cornerRadius: 8))
+
+                                                    VStack(alignment: .leading, spacing: 1) {
+                                                        Text(hit.title)
+                                                            .font(.system(size: 12, weight: isSel ? .semibold : .medium))
+                                                            .foregroundStyle(.white)
+                                                            .lineLimit(1)
+                                                        Text(hit.subtitle)
+                                                            .font(.system(size: 10.5))
+                                                            .foregroundStyle(.white.opacity(0.55))
+                                                            .lineLimit(1)
+                                                    }
+                                                    Spacer()
+                                                }
+                                            }
+                                            .buttonStyle(.plain)
+
+                                            Button {
+                                                hit.pin()
+                                                module.query = ""
+                                            } label: {
+                                                Image(systemName: "pin")
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(.white.opacity(0.8))
+                                                    .padding(5)
+                                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                                            }
+                                            .buttonStyle(.plain)
+                                            .help("Pin floating window")
+
+                                            Button {
+                                                hit.revealInFinder()
+                                                module.query = ""
+                                            } label: {
+                                                Image(systemName: "folder")
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(.white.opacity(0.8))
+                                                    .padding(5)
+                                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                                            }
+                                            .buttonStyle(.plain)
+                                            .help("Reveal in Finder")
+
+                                            Text("Copy ↩")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(isSel ? .white : .white.opacity(0.65))
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 3)
+                                                .background(
+                                                    isSel ? NotchTheme.cyan.opacity(0.35) : Color.white.opacity(0.08),
+                                                    in: Capsule()
+                                                )
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            isSel ? Color.white.opacity(0.16) : Color(red: 0.145, green: 0.145, blue: 0.155),
+                                            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        )
+                                        .overlay {
+                                            if isSel {
+                                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                                    .strokeBorder(NotchTheme.cyan.opacity(0.55), lineWidth: 1)
+                                            }
+                                        }
+                                        .id(rowID)
+                                    }
                                 }
                             }
                         }
@@ -764,6 +986,11 @@ private struct CommandPaletteTabView: View {
         .onChange(of: isKillCommand) { _, enteredKill in
             if enteredKill {
                 module.onEnterKillMode?()
+            }
+        }
+        .onChange(of: isScreenshotMode) { _, enteredScreenshot in
+            if enteredScreenshot {
+                module.onEnterScreenshotMode?()
             }
         }
     }

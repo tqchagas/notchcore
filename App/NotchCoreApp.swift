@@ -38,9 +38,35 @@ struct NotchCoreApp: App {
             Button("Kill Process…") {
                 appDelegate.windowController?.expand(tabID: "processes")
             }
-            Button("Take Screenshot to Shelf") {
-                if appDelegate.registry.settings.isModuleEnabled("screenshot-shelf", defaultValue: true) {
-                    appDelegate.screenshotShelf?.captureInteractiveScreenshot()
+            Menu("Screenshot") {
+                Button("Capture Area (Selection)") {
+                    if appDelegate.registry.settings.isModuleEnabled("screenshot-shelf", defaultValue: true) {
+                        appDelegate.screenshotShelf?.capture(.area)
+                    }
+                }
+                Button("Capture Area to Clipboard") {
+                    if appDelegate.registry.settings.isModuleEnabled("screenshot-shelf", defaultValue: true) {
+                        appDelegate.screenshotShelf?.capture(.areaToClipboard)
+                    }
+                }
+                Button("Capture Window") {
+                    if appDelegate.registry.settings.isModuleEnabled("screenshot-shelf", defaultValue: true) {
+                        appDelegate.screenshotShelf?.capture(.window)
+                    }
+                }
+                Button("Capture Full Screen") {
+                    if appDelegate.registry.settings.isModuleEnabled("screenshot-shelf", defaultValue: true) {
+                        appDelegate.screenshotShelf?.capture(.fullScreen)
+                    }
+                }
+                Button("Capture Full Screen (3s Delay)") {
+                    if appDelegate.registry.settings.isModuleEnabled("screenshot-shelf", defaultValue: true) {
+                        appDelegate.screenshotShelf?.capture(.delayedFullScreen)
+                    }
+                }
+                Divider()
+                Button("Open Captures Shelf") {
+                    appDelegate.windowController?.expand(tabID: "shelf")
                 }
             }
             Button("Toggle Keep Awake (Caffeine)") {
@@ -207,6 +233,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         palette.onEnterKillMode = { [weak processManager] in
             processManager?.refreshProcesses()
+        }
+        palette.onOpenScreenshotTab = { [weak controller] in
+            controller?.expand(tabID: "shelf")
+        }
+        palette.onEnterScreenshotMode = { [weak screenshotShelf] in
+            screenshotShelf?.refreshNow()
+        }
+        palette.screenshotActionsProvider = { [weak screenshotShelf, weak controller] in
+            [
+                PaletteAction(
+                    id: "shot-area",
+                    title: "Capture Area (Selection)",
+                    subtitle: "Select region, copy to clipboard & stage on Shelf",
+                    iconSystemName: "viewfinder"
+                ) {
+                    screenshotShelf?.capture(.area)
+                },
+                PaletteAction(
+                    id: "shot-clipboard",
+                    title: "Capture Area to Clipboard",
+                    subtitle: "Select region straight to clipboard without saving a file",
+                    iconSystemName: "doc.on.clipboard"
+                ) {
+                    screenshotShelf?.capture(.areaToClipboard)
+                },
+                PaletteAction(
+                    id: "shot-window",
+                    title: "Capture Window",
+                    subtitle: "Click any window to capture, copy & stage on Shelf",
+                    iconSystemName: "macwindow"
+                ) {
+                    screenshotShelf?.capture(.window)
+                },
+                PaletteAction(
+                    id: "shot-full",
+                    title: "Capture Full Screen",
+                    subtitle: "Capture entire screen immediately to clipboard & Shelf",
+                    iconSystemName: "rectangle.dashed"
+                ) {
+                    screenshotShelf?.capture(.fullScreen)
+                },
+                PaletteAction(
+                    id: "shot-delay",
+                    title: "Capture Full Screen (3s Delay)",
+                    subtitle: "Wait 3 seconds (timer), then capture full screen",
+                    iconSystemName: "timer"
+                ) {
+                    screenshotShelf?.capture(.delayedFullScreen)
+                },
+                PaletteAction(
+                    id: "shot-shelf",
+                    title: "Open Captures Shelf",
+                    subtitle: "Browse, drag, pin & manage recent screenshots",
+                    iconSystemName: "photo.on.rectangle.angled"
+                ) {
+                    controller?.expand(tabID: "shelf")
+                }
+            ]
+        }
+        palette.screenshotItemsProvider = { [weak screenshotShelf] query, limit in
+            guard let screenshotShelf else { return [] }
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let matching = trimmed.isEmpty
+                ? screenshotShelf.screenshots
+                : screenshotShelf.screenshots.filter { $0.url.lastPathComponent.lowercased().contains(trimmed) }
+            let now = Date()
+            return matching.prefix(limit).map { shot in
+                let secs = max(0, Int(now.timeIntervalSince(shot.createdAt)))
+                let age: String = {
+                    if secs < 60 { return "now" }
+                    if secs < 3600 { return "\(secs / 60)m ago" }
+                    if secs < 86400 { return "\(secs / 3600)h ago" }
+                    return "\(secs / 86400)d ago"
+                }()
+                return PaletteScreenshotHit(
+                    id: shot.id,
+                    title: shot.url.deletingPathExtension().lastPathComponent,
+                    subtitle: "\(age) • \(shot.url.pathExtension.uppercased())",
+                    copy: { screenshotShelf.copyToClipboard(shot) },
+                    pin: { screenshotShelf.pinFloating(shot) },
+                    revealInFinder: { screenshotShelf.revealInFinder(shot) }
+                )
+            }
         }
         palette.processSearchProvider = { [weak processManager] query in
             guard let processManager else { return [] }

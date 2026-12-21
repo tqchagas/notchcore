@@ -4,6 +4,16 @@ import ImageIO
 import NotchCoreKit
 import SwiftUI
 
+public enum ScreenshotCaptureMode: String, CaseIterable, Identifiable, Sendable {
+    case area
+    case areaToClipboard
+    case window
+    case fullScreen
+    case delayedFullScreen
+
+    public var id: String { rawValue }
+}
+
 public struct StagedScreenshot: Identifiable, Equatable, Sendable {
     public let id: String
     public let url: URL
@@ -101,24 +111,61 @@ public final class ScreenshotShelfModule: NotchTabProvider, ToastProvider {
     }
 
     public func captureInteractiveScreenshot() {
+        capture(.area)
+    }
+
+    public func refreshNow() {
+        Task {
+            await scanFolderAsync(emitToastForNew: false)
+        }
+    }
+
+    public func capture(_ mode: ScreenshotCaptureMode) {
         NotificationCenter.default.post(name: .notchCoreRequestCollapse, object: nil)
         onRequestCollapse?()
+
         let folder = Self.screenshotDirectory()
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd-HHmmss"
         let filename = "NotchCore-\(formatter.string(from: Date())).png"
         let targetURL = folder.appendingPathComponent(filename)
 
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.16) { [weak self] in
+        let arguments: [String]
+        let savesFile: Bool
+        switch mode {
+        case .area:
+            arguments = ["-i", "-x", targetURL.path]
+            savesFile = true
+        case .areaToClipboard:
+            arguments = ["-i", "-c", "-x"]
+            savesFile = false
+        case .window:
+            arguments = ["-i", "-W", "-x", targetURL.path]
+            savesFile = true
+        case .fullScreen:
+            arguments = ["-x", "-m", targetURL.path]
+            savesFile = true
+        case .delayedFullScreen:
+            arguments = ["-T", "3", "-x", "-m", targetURL.path]
+            savesFile = true
+        }
+
+        // Wait briefly so the notch collapse finishes cleanly before screencapture starts.
+        let launchDelay: TimeInterval = (mode == .fullScreen || mode == .delayedFullScreen) ? 0.28 : 0.18
+
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + launchDelay) { [weak self] in
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            proc.arguments = ["-i", "-x", targetURL.path]
+            proc.arguments = arguments
             self?.activeCaptureProcess = proc
             do {
                 try proc.run()
                 proc.waitUntilExit()
                 self?.activeCaptureProcess = nil
-                if proc.terminationStatus == 0, FileManager.default.fileExists(atPath: targetURL.path) {
+                guard proc.terminationStatus == 0 else { return }
+
+                if savesFile {
+                    guard FileManager.default.fileExists(atPath: targetURL.path) else { return }
                     Task { @MainActor [weak self] in
                         if let img = NSImage(contentsOf: targetURL) {
                             let pb = NSPasteboard.general
@@ -126,6 +173,17 @@ public final class ScreenshotShelfModule: NotchTabProvider, ToastProvider {
                             pb.writeObjects([img])
                         }
                         await self?.scanFolderAsync(emitToastForNew: true)
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        self?.toastContinuation?.yield(NotchToast(
+                            title: "Screenshot copied to clipboard",
+                            subtitle: "Area selection ready to paste (⌘V)",
+                            iconSystemName: "doc.on.clipboard.fill",
+                            accentColorName: "blue",
+                            targetTabID: "clipboard",
+                            duration: 2.4
+                        ))
                     }
                 }
             } catch {
@@ -319,12 +377,44 @@ private struct ScreenshotShelfTabView: View {
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .foregroundStyle(NotchTheme.textSecondary)
 
-                Button {
-                    module.captureInteractiveScreenshot()
+                Menu {
+                    Button {
+                        module.capture(.area)
+                    } label: {
+                        Label("Capture Area (Selection)", systemImage: "viewfinder")
+                    }
+                    Button {
+                        module.capture(.areaToClipboard)
+                    } label: {
+                        Label("Capture Area to Clipboard", systemImage: "doc.on.clipboard")
+                    }
+                    Button {
+                        module.capture(.window)
+                    } label: {
+                        Label("Capture Window", systemImage: "macwindow")
+                    }
+                    Button {
+                        module.capture(.fullScreen)
+                    } label: {
+                        Label("Capture Full Screen", systemImage: "rectangle.dashed")
+                    }
+                    Button {
+                        module.capture(.delayedFullScreen)
+                    } label: {
+                        Label("Capture Full Screen (3s Delay)", systemImage: "timer")
+                    }
                 } label: {
                     Label("Capture", systemImage: "plus")
+                } primaryAction: {
+                    module.capture(.area)
                 }
-                .buttonStyle(NotchPillButtonStyle(tint: accent, isProminent: true))
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(accent, in: Capsule())
+                .foregroundStyle(.black)
+                .font(.system(size: 11.5, weight: .semibold))
             }
             .padding(.horizontal, 14)
 

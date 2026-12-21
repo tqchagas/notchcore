@@ -40,4 +40,22 @@ struct CommandPaletteModuleTests {
         #expect(CommandPaletteModule.parseClipboardQuery("swift") == nil)
         #expect(CommandPaletteModule.parseClipboardQuery("cl") == nil)
     }
+
+    @Test("parseScreenshotQuery activates Raycast-style screenshot options on screenshot/shot/ss/capture/captura and typos")
+    func screenshotQueryParsing() {
+        #expect(CommandPaletteModule.parseScreenshotQuery("screenshot") == "")
+        #expect(CommandPaletteModule.parseScreenshotQuery("screenshots") == "")
+        #expect(CommandPaletteModule.parseScreenshotQuery("scre") == "")
+        #expect(CommandPaletteModule.parseScreenshotQuery("shot") == "")
+        #expect(CommandPaletteModule.parseScreenshotQuery("ss") == "")
+        #expect(CommandPaletteModule.parseScreenshotQuery("captura") == "")
+        #expect(CommandPaletteModule.parseScreenshotQuery("capture") == "")
+        #expect(CommandPaletteModule.parseScreenshotQuery("print") == "")
+        #expect(CommandPaletteModule.parseScreenshotQuery("sceenshot") == "")
+        #expect(CommandPaletteModule.parseScreenshotQuery("scheenshot") == "")
+        #expect(CommandPaletteModule.parseScreenshotQuery("screenshot window") == "window")
+        #expect(CommandPaletteModule.parseScreenshotQuery("shot full") == "full")
+        #expect(CommandPaletteModule.parseScreenshotQuery("clipboard") == nil)
+        #expect(CommandPaletteModule.parseScreenshotQuery("swift") == nil)
+    }
 }
