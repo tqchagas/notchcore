@@ -284,19 +284,19 @@ struct NotchSettingsView: View {
                         onRelayout()
                     }
                 }
-
-                Toggle("Hide Virtual Pill in Fullscreen", isOn: Binding(
-                    get: { registry.settings.hideVirtualPillInFullscreen },
-                    set: {
-                        registry.settings.hideVirtualPillInFullscreen = $0
-                        onRelayout()
-                    }
-                ))
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.callout)
-                .foregroundStyle(.white.opacity(0.9))
             }
+
+            Toggle("Hide Notch in Full Screen", isOn: Binding(
+                get: { registry.settings.hideInFullscreen },
+                set: {
+                    registry.settings.hideInFullscreen = $0
+                    onRelayout()
+                }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .font(.callout)
+            .foregroundStyle(.white.opacity(0.9))
 
             Toggle("Hide from Screen Capture", isOn: Binding(
                 get: { registry.settings.hideFromScreenCapture },

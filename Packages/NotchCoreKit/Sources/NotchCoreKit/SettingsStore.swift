@@ -50,6 +50,9 @@ public final class SettingsStore {
     public var virtualPillVerticalOffset: Double {
         didSet { defaults.set(virtualPillVerticalOffset, forKey: Keys.virtualPillVerticalOffset) }
     }
+    public var hideInFullscreen: Bool {
+        didSet { defaults.set(hideInFullscreen, forKey: Keys.hideInFullscreen) }
+    }
     public var hideVirtualPillInFullscreen: Bool {
         didSet { defaults.set(hideVirtualPillInFullscreen, forKey: Keys.hideVirtualPillInFullscreen) }
     }
@@ -96,6 +99,7 @@ public final class SettingsStore {
         static let expandedHeight = "notchcore.shell.expandedHeight"
         static let virtualPillWidth = "notchcore.shell.virtualPillWidth"
         static let virtualPillVerticalOffset = "notchcore.shell.virtualPillVerticalOffset"
+        static let hideInFullscreen = "notchcore.shell.hideInFullscreen"
         static let hideVirtualPillInFullscreen = "notchcore.shell.hideVirtualPillInFullscreen"
         static let hideFromScreenCapture = "notchcore.shell.hideFromScreenCapture"
         static let hoverToOpenEnabled = "notchcore.shell.hoverToOpenEnabled"
@@ -115,7 +119,8 @@ public final class SettingsStore {
         self.expandedHeight = max(360, defaults.object(forKey: Keys.expandedHeight) as? Double ?? 370)
         self.virtualPillWidth = defaults.object(forKey: Keys.virtualPillWidth) as? Double ?? 210
         self.virtualPillVerticalOffset = defaults.object(forKey: Keys.virtualPillVerticalOffset) as? Double ?? 6
-        self.hideVirtualPillInFullscreen = defaults.object(forKey: Keys.hideVirtualPillInFullscreen) as? Bool ?? false
+        self.hideInFullscreen = defaults.object(forKey: Keys.hideInFullscreen) as? Bool ?? true
+        self.hideVirtualPillInFullscreen = defaults.object(forKey: Keys.hideVirtualPillInFullscreen) as? Bool ?? true
         self.hideFromScreenCapture = defaults.object(forKey: Keys.hideFromScreenCapture) as? Bool ?? false
         self.hoverToOpenEnabled = defaults.object(forKey: Keys.hoverToOpenEnabled) as? Bool ?? true
         self.autoCollapseOnOutsideClick = defaults.object(forKey: Keys.autoCollapseOnOutsideClick) as? Bool ?? true

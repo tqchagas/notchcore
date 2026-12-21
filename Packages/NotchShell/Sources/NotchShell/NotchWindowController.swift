@@ -27,10 +27,14 @@ public final class NotchWindowController: NSObject {
     private nonisolated(unsafe) var appActivateObserver: NSObjectProtocol?
     private nonisolated(unsafe) var wakeObserver: NSObjectProtocol?
     private nonisolated(unsafe) var screensWakeObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var spaceObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var fullscreenPollTask: Task<Void, Never>?
     private nonisolated(unsafe) var hotKeyRefs: [EventHotKeyRef] = []
     private nonisolated(unsafe) var hotKeyHandler: EventHandlerRef?
     private nonisolated(unsafe) var shrinkFrameTask: Task<Void, Never>?
     private var pendingShrinkTarget: NSRect?
+    private var isHiddenForFullscreen: Bool = false
+    private var allowExpandedOverrideInFullscreen: Bool = false
 
     public static let shadowHorizontalPadding: CGFloat = 24
     public static let shadowBottomPadding: CGFloat = 24
@@ -43,6 +47,7 @@ public final class NotchWindowController: NSObject {
 
     deinit {
         shrinkFrameTask?.cancel()
+        fullscreenPollTask?.cancel()
         for ref in hotKeyRefs {
             UnregisterEventHotKey(ref)
         }
@@ -70,6 +75,9 @@ public final class NotchWindowController: NSObject {
         if let screensWakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(screensWakeObserver)
         }
+        if let spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver)
+        }
     }
 
     public func show() {
@@ -78,14 +86,16 @@ public final class NotchWindowController: NSObject {
         }
         syncPanelProperties(activateApp: false)
         updateWindowFrame(animated: false)
-        panel?.orderFrontRegardless()
         installMonitors()
+        evaluateFullscreenVisibility(forceInitialOrder: true)
     }
 
     public func close() {
         shrinkFrameTask?.cancel()
         shrinkFrameTask = nil
         pendingShrinkTarget = nil
+        isHiddenForFullscreen = false
+        allowExpandedOverrideInFullscreen = false
         removeMonitors()
         panel?.close()
         panel = nil
@@ -101,14 +111,20 @@ public final class NotchWindowController: NSObject {
         if let tabID {
             viewModel.selectedTabID = viewModel.isTabAvailable(tabID) ? tabID : "home"
         }
+        if isHiddenForFullscreen {
+            allowExpandedOverrideInFullscreen = true
+            isHiddenForFullscreen = false
+        }
         viewModel.presentation = .expanded
         syncPanelProperties(activateApp: true)
         updateWindowFrame(animated: true)
+        panel?.orderFrontRegardless()
     }
 
     public func collapse(immediate: Bool = false, restorePreviousApp: Bool = false) {
         viewModel.presentation = .collapsed
         viewModel.hoverTargetActivityID = nil
+        allowExpandedOverrideInFullscreen = false
         panel?.resignKey()
         syncPanelProperties(activateApp: false)
         updateWindowFrame(animated: !immediate)
@@ -116,6 +132,7 @@ public final class NotchWindowController: NSObject {
             restorePreviousAppIfNeeded()
             viewModel.previousFrontmostApp = nil
         }
+        evaluateFullscreenVisibility()
     }
 
     public func restorePreviousAppIfNeeded() {
@@ -148,13 +165,18 @@ public final class NotchWindowController: NSObject {
         let settings = viewModel.registry.settings
         panel.sharingType = settings.hideFromScreenCapture ? .none : .readOnly
 
-        let hideInFullscreen = !viewModel.displayMetrics.hasHardwareNotch && settings.hideVirtualPillInFullscreen
+        let hideInFullscreen = settings.hideInFullscreen && !allowExpandedOverrideInFullscreen
         var behavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         if !hideInFullscreen {
             behavior.insert(.fullScreenAuxiliary)
         }
         if panel.collectionBehavior != behavior {
             panel.collectionBehavior = behavior
+        }
+
+        if isHiddenForFullscreen {
+            panel.allowsKeyFocus = false
+            return
         }
 
         let needsKey = viewModel.currentTabRequiresKeyFocus
@@ -171,8 +193,53 @@ public final class NotchWindowController: NSObject {
         }
     }
 
-    public func updateWindowFrame(animated: Bool) {
+    public func evaluateFullscreenVisibility(forceInitialOrder: Bool = false) {
         guard let panel else { return }
+        let settings = viewModel.registry.settings
+        guard settings.hideInFullscreen else {
+            allowExpandedOverrideInFullscreen = false
+            if isHiddenForFullscreen || forceInitialOrder {
+                isHiddenForFullscreen = false
+                syncPanelProperties(activateApp: false)
+                updateWindowFrame(animated: false)
+                panel.orderFrontRegardless()
+            }
+            return
+        }
+
+        guard let screen = NotchGeometry.resolveScreen(targetDisplayID: settings.targetDisplayID) else { return }
+        let inFullscreen = NotchFullscreenDetector.isScreenInFullscreen(screen)
+
+        if inFullscreen {
+            if allowExpandedOverrideInFullscreen && viewModel.presentation == .expanded {
+                return
+            }
+            allowExpandedOverrideInFullscreen = false
+            if !isHiddenForFullscreen || panel.isVisible {
+                isHiddenForFullscreen = true
+                shrinkFrameTask?.cancel()
+                shrinkFrameTask = nil
+                pendingShrinkTarget = nil
+                viewModel.isPinnedOpen = false
+                viewModel.presentation = .collapsed
+                viewModel.hoverTargetActivityID = nil
+                panel.resignKey()
+                syncPanelProperties(activateApp: false)
+                panel.orderOut(nil)
+            }
+        } else {
+            allowExpandedOverrideInFullscreen = false
+            if isHiddenForFullscreen || forceInitialOrder {
+                isHiddenForFullscreen = false
+                syncPanelProperties(activateApp: false)
+                updateWindowFrame(animated: false)
+                panel.orderFrontRegardless()
+            }
+        }
+    }
+
+    public func updateWindowFrame(animated: Bool) {
+        guard let panel, !isHiddenForFullscreen else { return }
         let settings = viewModel.registry.settings
         guard let screen = NotchGeometry.resolveScreen(targetDisplayID: settings.targetDisplayID) else { return }
         let metrics = NotchGeometry.metrics(for: screen, settings: settings)
@@ -284,7 +351,9 @@ public final class NotchWindowController: NSObject {
         // Crucial: disable AppKit window shadow so macOS never draws a rectangular frame around the notch
         panel.hasShadow = false
         panel.level = .statusBar + 3
-        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        panel.collectionBehavior = viewModel.registry.settings.hideInFullscreen
+            ? [.canJoinAllSpaces, .stationary, .ignoresCycle]
+            : [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         panel.hidesOnDeactivate = false
         panel.isMovable = false
         panel.sharingType = viewModel.registry.settings.hideFromScreenCapture ? .none : .readOnly
@@ -301,6 +370,7 @@ public final class NotchWindowController: NSObject {
             onRequestRelayout: { [weak self] in
                 self?.syncPanelProperties(activateApp: false)
                 self?.updateWindowFrame(animated: true)
+                self?.evaluateFullscreenVisibility()
             }
         )
         let hosting = NSHostingView(rootView: rootView)
@@ -354,8 +424,12 @@ public final class NotchWindowController: NSObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.updateWindowFrame(animated: false)
-                self?.panel?.orderFrontRegardless()
+                guard let self else { return }
+                self.updateWindowFrame(animated: false)
+                self.evaluateFullscreenVisibility()
+                if !self.isHiddenForFullscreen {
+                    self.panel?.orderFrontRegardless()
+                }
             }
         }
 
@@ -396,6 +470,20 @@ public final class NotchWindowController: NSObject {
                           self.viewModel.registry.settings.autoCollapseOnOutsideClick {
                     self.collapse(restorePreviousApp: false)
                 }
+                self.evaluateFullscreenVisibility()
+            }
+        }
+
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.evaluateFullscreenVisibility()
+                // Follow-up check once macOS finishes the Space slide animation
+                try? await Task.sleep(for: .milliseconds(250))
+                self?.evaluateFullscreenVisibility()
             }
         }
 
@@ -405,8 +493,12 @@ public final class NotchWindowController: NSObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.updateWindowFrame(animated: false)
-                self?.panel?.orderFrontRegardless()
+                guard let self else { return }
+                self.updateWindowFrame(animated: false)
+                self.evaluateFullscreenVisibility()
+                if !self.isHiddenForFullscreen {
+                    self.panel?.orderFrontRegardless()
+                }
             }
         }
 
@@ -416,8 +508,20 @@ public final class NotchWindowController: NSObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.updateWindowFrame(animated: false)
-                self?.panel?.orderFrontRegardless()
+                guard let self else { return }
+                self.updateWindowFrame(animated: false)
+                self.evaluateFullscreenVisibility()
+                if !self.isHiddenForFullscreen {
+                    self.panel?.orderFrontRegardless()
+                }
+            }
+        }
+
+        fullscreenPollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { break }
+                self.evaluateFullscreenVisibility()
             }
         }
 
@@ -534,5 +638,11 @@ public final class NotchWindowController: NSObject {
             NSWorkspace.shared.notificationCenter.removeObserver(screensWakeObserver)
             self.screensWakeObserver = nil
         }
+        if let spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver)
+            self.spaceObserver = nil
+        }
+        fullscreenPollTask?.cancel()
+        fullscreenPollTask = nil
     }
 }
