@@ -166,16 +166,52 @@ Every macOS permission is **optional** and requested only when you enable the sp
 
 ---
 
-## Building & Running
+## Download & Install
+
+### Option 1 — Prebuilt App (`.dmg` / `.zip`)
+
+1. Download the latest **`NotchCore-<version>-arm64.dmg`** (or `.zip`) from [**GitHub Releases**](https://github.com/tqchagas/notchcore/releases/latest).
+2. Open the `.dmg` and drag **`NotchCore.app`** into **`/Applications`**.
+3. **First Launch (unsigned / ad-hoc direct release):** because NotchCore is distributed directly without paid Apple Developer notarization, clear the macOS Gatekeeper quarantine flag once after copying to `/Applications`:
+
+```bash
+xattr -cr /Applications/NotchCore.app && open /Applications/NotchCore.app
+```
+
+### Option 2 — Build & Install Locally from Source
+
+```bash
+git clone https://github.com/tqchagas/notchcore.git
+cd notchcore
+./scripts/install.sh
+```
+
+`./scripts/install.sh` builds an optimized **Release** `NotchCore.app` (plus `.dmg`, `.zip`, and `SHA256SUMS.txt` in `dist/`), installs it to `/Applications/NotchCore.app`, and launches it.
+
+### Launch at Login
+
+Open **Settings** inside the notch (or click the **NotchCore** menu bar icon) and enable **Launch NotchCore at Login**. NotchCore uses Apple's native `SMAppService.mainApp` API and automatically keeps any installed Antigravity, Claude Code, Codex, and `zsh` hook paths synced to `/Applications/NotchCore.app`.
+
+---
+
+## Building & Running (Development)
 
 ### Prerequisites
 
 - **macOS 15.0+ (Sequoia)** or **macOS 26+ (Tahoe)** on Apple Silicon (`arm64`)
-- **Xcode 16+** (tested with Xcode 26.2 / Swift 6.2)
+- **Xcode 26+** (Swift 6.2)
 - **[XcodeGen](https://github.com/yonaskolb/XcodeGen)** (`brew install xcodegen`)
 - *(Optional)* **[Antigravity CLI (`agy`)](https://antigravity.google/)** installed and signed in (`agy login`) for live Antigravity quota tracking
 
-### Build from Source
+### Build Release Artifacts (`.app`, `.dmg`, `.zip`)
+
+```bash
+./scripts/build-release.sh
+# Outputs dist/NotchCore.app, dist/NotchCore-<version>-arm64.dmg,
+# dist/NotchCore-<version>-arm64.zip, and dist/SHA256SUMS.txt
+```
+
+### Build Debug from Source
 
 ```bash
 # 1. Clone the repository

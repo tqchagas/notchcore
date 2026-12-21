@@ -287,4 +287,42 @@ struct AgentActivityModuleTests {
         let tableIdx = try #require(updated.range(of: "[projects.")?.lowerBound)
         #expect(notifyIdx < tableIdx)
     }
+
+    @Test("syncInstalledHooksIfNeeded updates stale paths only for already-installed hooks")
+    func syncInstalledHooksUpdatesStalePathsOnly() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let agyURL = dir.appendingPathComponent("hooks.json")
+        let claudeURL = dir.appendingPathComponent("settings.json")
+        let codexURL = dir.appendingPathComponent("config.toml")
+
+        // Install only Antigravity + Codex with old Debug path; leave Claude uninstalled.
+        let oldBin = "/tmp/Debug/NotchCore.app/Contents/Helpers/notchcore-hook"
+        let newBin = "/Applications/NotchCore.app/Contents/Helpers/notchcore-hook"
+        try HookConfigInstaller.installAntigravityHooks(hooksURL: agyURL, hookBinaryPath: oldBin)
+        try HookConfigInstaller.installCodexHooks(configURL: codexURL, hookBinaryPath: oldBin)
+
+        let updated = HookConfigInstaller.syncInstalledHooksIfNeeded(
+            antigravityURL: agyURL,
+            claudeURL: claudeURL,
+            codexURL: codexURL,
+            hookBinaryPath: newBin
+        )
+
+        #expect(Set(updated) == Set(["antigravity", "codex"]))
+        #expect(!HookConfigInstaller.isClaudeInstalled(settingsURL: claudeURL))
+        #expect(try String(contentsOf: agyURL, encoding: .utf8).contains(newBin))
+        #expect(try String(contentsOf: codexURL, encoding: .utf8).contains(newBin))
+
+        // Second sync is a no-op
+        let second = HookConfigInstaller.syncInstalledHooksIfNeeded(
+            antigravityURL: agyURL,
+            claudeURL: claudeURL,
+            codexURL: codexURL,
+            hookBinaryPath: newBin
+        )
+        #expect(second.isEmpty)
+    }
 }

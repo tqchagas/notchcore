@@ -70,6 +70,14 @@ public final class ShellActivityModule: LiveActivityProvider, ToastProvider, Hom
     public func start() async {
         guard state != .running else { return }
         state = .running
+        if let hookBinary = AppBranding.bundledHookBinaryPath {
+            let zshrcURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".zshrc")
+            Task.detached(priority: .utility) {
+                if ZshHookInstaller.syncIfInstalled(zshrcURL: zshrcURL, hookBinaryPath: hookBinary) {
+                    NotchLogger.shell.info("Auto-synced ~/.zshrc hook binary path.")
+                }
+            }
+        }
         let events = await ipcBroker.events()
         listenTask = Task { [weak self] in
             guard let self else { return }

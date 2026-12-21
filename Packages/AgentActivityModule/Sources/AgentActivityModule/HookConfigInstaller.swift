@@ -212,6 +212,46 @@ public enum HookConfigInstaller {
         try out.write(to: hooksURL, options: .atomic)
     }
 
+    /// Re-points any already-installed hook configs to `hookBinaryPath` (e.g. after moving NotchCore to `/Applications`).
+    /// Never installs hooks that were not already enabled by the user.
+    @discardableResult
+    public static func syncInstalledHooksIfNeeded(
+        antigravityURL: URL,
+        claudeURL: URL,
+        codexURL: URL,
+        hookBinaryPath: String
+    ) -> [String] {
+        var updated: [String] = []
+        let expectedQuoted = quoted(hookBinaryPath)
+        let expectedToml = tomlString(hookBinaryPath)
+
+        if isAntigravityInstalled(hooksURL: antigravityURL),
+           let content = try? String(contentsOf: antigravityURL, encoding: .utf8),
+           !content.contains(expectedQuoted) {
+            if (try? installAntigravityHooks(hooksURL: antigravityURL, hookBinaryPath: hookBinaryPath)) != nil {
+                updated.append("antigravity")
+            }
+        }
+
+        if isClaudeInstalled(settingsURL: claudeURL),
+           let content = try? String(contentsOf: claudeURL, encoding: .utf8),
+           !content.contains(expectedQuoted) {
+            if (try? installClaudeHooks(settingsURL: claudeURL, hookBinaryPath: hookBinaryPath)) != nil {
+                updated.append("claude")
+            }
+        }
+
+        if isCodexInstalled(configURL: codexURL),
+           let content = try? String(contentsOf: codexURL, encoding: .utf8),
+           !content.contains(expectedToml) {
+            if (try? installCodexHooks(configURL: codexURL, hookBinaryPath: hookBinaryPath)) != nil {
+                updated.append("codex")
+            }
+        }
+
+        return updated
+    }
+
     private static func removeCodexBlock(from content: String) -> String {
         guard let startRange = content.range(of: codexStartMarker),
               let endRange = content.range(of: codexEndMarker, range: startRange.upperBound..<content.endIndex) else {

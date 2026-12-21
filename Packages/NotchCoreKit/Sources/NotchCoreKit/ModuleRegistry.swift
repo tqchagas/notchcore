@@ -9,6 +9,7 @@ public final class ModuleRegistry {
     public let keychain: KeychainStore
     public let ipcBroker: LocalIPCBroker
     public let liveActivities: LiveActivityCoordinator
+    public let launchAtLogin: LaunchAtLoginManager
 
     public private(set) var modules: [any NotchModule] = []
     @ObservationIgnored private nonisolated(unsafe) var streamTasks: [String: [Task<Void, Never>]] = [:]
@@ -18,12 +19,14 @@ public final class ModuleRegistry {
         permissions: PermissionCenter = PermissionCenter(),
         keychain: KeychainStore = KeychainStore(),
         ipcBroker: LocalIPCBroker = LocalIPCBroker(),
-        liveActivities: LiveActivityCoordinator? = nil
+        liveActivities: LiveActivityCoordinator? = nil,
+        launchAtLogin: LaunchAtLoginManager = LaunchAtLoginManager()
     ) {
         self.settings = settings
         self.permissions = permissions
         self.keychain = keychain
         self.ipcBroker = ipcBroker
+        self.launchAtLogin = launchAtLogin
         let coordinator = liveActivities ?? LiveActivityCoordinator(maxVisibleSlots: settings.maxVisibleLiveActivitySlots)
         self.liveActivities = coordinator
         settings.onMaxVisibleSlotsChanged = { [weak coordinator] slots in

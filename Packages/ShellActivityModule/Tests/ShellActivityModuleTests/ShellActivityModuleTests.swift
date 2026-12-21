@@ -60,4 +60,24 @@ struct ShellActivityModuleTests {
         await module.handleEnvelope(IPCEnvelope(source: "shell", event: "start", payload: ["cmd": "ls", "pid": "999", "seq": "7"]), now: now)
         #expect(module.activeCommands.isEmpty)
     }
+
+    @Test("ZshHookInstaller syncIfInstalled updates stale binary path without touching uninstalled zshrc")
+    func zshSyncUpdatesStalePathOnly() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let zshrc = dir.appendingPathComponent(".zshrc")
+        try "export FOO=1\n".write(to: zshrc, atomically: true, encoding: .utf8)
+
+        let newBin = "/Applications/NotchCore.app/Contents/Helpers/notchcore-hook"
+        #expect(!ZshHookInstaller.syncIfInstalled(zshrcURL: zshrc, hookBinaryPath: newBin))
+        #expect(!ZshHookInstaller.isInstalled(zshrcURL: zshrc))
+
+        try ZshHookInstaller.install(zshrcURL: zshrc, hookBinaryPath: "/tmp/Debug/notchcore-hook")
+        #expect(ZshHookInstaller.syncIfInstalled(zshrcURL: zshrc, hookBinaryPath: newBin))
+        let content = try String(contentsOf: zshrc, encoding: .utf8)
+        #expect(content.contains(newBin))
+        #expect(!ZshHookInstaller.syncIfInstalled(zshrcURL: zshrc, hookBinaryPath: newBin))
+    }
 }

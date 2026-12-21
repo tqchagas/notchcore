@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Run SwiftPM unit tests
+        run: |
+          for pkg in \
+            NotchCoreKit \
+            NotchShell \
+            AIUsageModule \
+            AgentActivityModule \
+            ShellActivityModule \
+            ClipboardModule \
+            CommandPaletteModule \
+            ProcessManagerModule \
+            FaceUnlockModule \
+            PomodoroModule \
+            KeepAwakeModule; do
+            swift test --package-path "Packages/$pkg"
+          done
+
+      - name: Build Release DMG & ZIP
+        run: |
+          chmod +x scripts/build-release.sh
+          ./scripts/build-release.sh
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: NotchCore ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/*.dmg
+            dist/*.zip
+            dist/SHA256SUMS.txt

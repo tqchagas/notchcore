@@ -27,9 +27,37 @@ public struct NotchDisplayMetrics: Equatable, Sendable {
     }
 }
 
+public struct NotchDisplayOption: Identifiable, Equatable, Sendable {
+    public let id: UInt32
+    public let name: String
+    public let hasHardwareNotch: Bool
+
+    public init(id: UInt32, name: String, hasHardwareNotch: Bool) {
+        self.id = id
+        self.name = name
+        self.hasHardwareNotch = hasHardwareNotch
+    }
+}
+
 public enum NotchGeometry {
     /// Width of the concave top ear on each side of `NotchShape`.
     public static let earWidth: CGFloat = 10
+
+    @MainActor
+    public static func availableDisplays() -> [NotchDisplayOption] {
+        NSScreen.screens.compactMap { screen in
+            guard let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else {
+                return nil
+            }
+            let hasNotch: Bool = {
+                guard let left = screen.auxiliaryTopLeftArea,
+                      let right = screen.auxiliaryTopRightArea else { return false }
+                return right.minX > left.maxX
+            }()
+            let name = screen.localizedName.isEmpty ? "Display \(id)" : screen.localizedName
+            return NotchDisplayOption(id: id, name: name, hasHardwareNotch: hasNotch)
+        }
+    }
 
     @MainActor
     public static func resolveScreen(targetDisplayID: UInt32) -> NSScreen? {

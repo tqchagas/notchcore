@@ -1,3 +1,4 @@
+import AppKit
 import NotchCoreKit
 import SwiftUI
 
@@ -10,6 +11,7 @@ struct NotchSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                startupSection
                 lookAndAccentSection
                 shellSettingsSection
                 homeCardsVisibilitySection
@@ -25,11 +27,70 @@ struct NotchSettingsView: View {
                                 .strokeBorder(NotchTheme.cardBorder(for: appearance), lineWidth: 0.75)
                         }
                 }
+
+                aboutSection
             }
             .padding(.horizontal, 14)
             .padding(.bottom, 14)
         }
         .clipped()
+        .onAppear {
+            registry.launchAtLogin.refresh()
+        }
+    }
+
+    private var startupSection: some View {
+        let accentColor = NotchTheme.accent(for: registry.settings.accentPreset)
+        let manager = registry.launchAtLogin
+        return VStack(alignment: .leading, spacing: 10) {
+            NotchCardHeader("System & Startup", icon: "power.circle.fill", tint: accentColor)
+
+            Toggle(isOn: Binding(
+                get: { manager.isEnabled },
+                set: { manager.setEnabled($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Launch NotchCore at Login")
+                        .font(.callout)
+                        .foregroundStyle(.white.opacity(0.95))
+                    Text(manager.status.summaryText)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(manager.status == .requiresApproval ? NotchTheme.amber : NotchTheme.textSecondary)
+                }
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .disabled(!manager.isRunningFromAppBundle)
+
+            if manager.status == .requiresApproval || !manager.isInstalledInApplications {
+                HStack(spacing: 8) {
+                    if !manager.isInstalledInApplications && manager.isRunningFromAppBundle {
+                        Label("Move NotchCore.app to /Applications for reliable Launch at Login.", systemImage: "folder.badge.gearshape")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(NotchTheme.amber)
+                    }
+                    Spacer()
+                    if manager.status == .requiresApproval {
+                        Button("Open Login Items") {
+                            manager.openLoginItemsSettings()
+                        }
+                        .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.amber, isProminent: true))
+                    }
+                }
+            }
+
+            if let error = manager.lastError {
+                Text(error)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(NotchTheme.red)
+            }
+        }
+        .padding(14)
+        .background(NotchTheme.cardFill(for: appearance), in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous)
+                .strokeBorder(NotchTheme.cardBorder(for: appearance), lineWidth: 0.75)
+        }
     }
 
     private var lookAndAccentSection: some View {
@@ -129,8 +190,39 @@ struct NotchSettingsView: View {
 
     private var shellSettingsSection: some View {
         let accentColor = NotchTheme.accent(for: registry.settings.accentPreset)
+        let displays = NotchGeometry.availableDisplays()
+        let selectedScreen = NotchGeometry.resolveScreen(targetDisplayID: registry.settings.targetDisplayID)
+        let selectedHasNotch = selectedScreen.map {
+            NotchGeometry.metrics(for: $0, settings: registry.settings).hasHardwareNotch
+        } ?? true
+
         return VStack(alignment: .leading, spacing: 10) {
             NotchCardHeader("Notch Shell & Geometry", icon: "menubar.dock.rectangle", tint: accentColor)
+
+            if displays.count > 1 {
+                HStack(spacing: 10) {
+                    Text("Display")
+                        .font(.callout)
+                        .foregroundStyle(.white.opacity(0.9))
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { registry.settings.targetDisplayID },
+                        set: {
+                            registry.settings.targetDisplayID = $0
+                            onRelayout()
+                        }
+                    )) {
+                        Text("Auto (Built-in Notch)").tag(UInt32(0))
+                        ForEach(displays) { display in
+                            Text(display.hasHardwareNotch ? "\(display.name) (Notch)" : display.name)
+                                .tag(display.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .controlSize(.small)
+                }
+            }
 
             HStack(spacing: 10) {
                 Text("Width: \(Int(registry.settings.expandedWidth))pt")
@@ -160,6 +252,50 @@ struct NotchSettingsView: View {
                     registry.settings.expandedHeight = (360 + ratio * (560 - 360)).rounded()
                     onRelayout()
                 }
+            }
+
+            if !selectedHasNotch {
+                HStack(spacing: 10) {
+                    Text("Pill: \(Int(registry.settings.virtualPillWidth))pt")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(NotchTheme.textSecondary)
+                        .frame(width: 96, alignment: .leading)
+                    NotchCapsuleBar(
+                        value: (registry.settings.virtualPillWidth - 160) / (320 - 160),
+                        tint: accentColor,
+                        height: 5
+                    ) { ratio in
+                        registry.settings.virtualPillWidth = (160 + ratio * (320 - 160)).rounded()
+                        onRelayout()
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    Text("Offset: \(Int(registry.settings.virtualPillVerticalOffset))pt")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(NotchTheme.textSecondary)
+                        .frame(width: 96, alignment: .leading)
+                    NotchCapsuleBar(
+                        value: registry.settings.virtualPillVerticalOffset / 24.0,
+                        tint: accentColor,
+                        height: 5
+                    ) { ratio in
+                        registry.settings.virtualPillVerticalOffset = (ratio * 24.0).rounded()
+                        onRelayout()
+                    }
+                }
+
+                Toggle("Hide Virtual Pill in Fullscreen", isOn: Binding(
+                    get: { registry.settings.hideVirtualPillInFullscreen },
+                    set: {
+                        registry.settings.hideVirtualPillInFullscreen = $0
+                        onRelayout()
+                    }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.callout)
+                .foregroundStyle(.white.opacity(0.9))
             }
 
             Toggle("Hide from Screen Capture", isOn: Binding(
@@ -268,6 +404,33 @@ struct NotchSettingsView: View {
                     .controlSize(.mini)
                 }
             }
+        }
+        .padding(14)
+        .background(NotchTheme.cardFill(for: appearance), in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous)
+                .strokeBorder(NotchTheme.cardBorder(for: appearance), lineWidth: 0.75)
+        }
+    }
+
+    private var aboutSection: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(AppBranding.displayName) \(AppBranding.versionDisplayString)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text(Bundle.main.bundleURL.standardizedFileURL.path)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(NotchTheme.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Button("GitHub Releases") {
+                NotificationCenter.default.post(name: .notchCoreRequestCollapse, object: nil)
+                NSWorkspace.shared.open(AppBranding.githubReleasesURL)
+            }
+            .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.accent(for: registry.settings.accentPreset)))
         }
         .padding(14)
         .background(NotchTheme.cardFill(for: appearance), in: RoundedRectangle(cornerRadius: NotchTheme.cardRadius, style: .continuous))

@@ -56,6 +56,19 @@ public enum ZshHookInstaller {
         try updated.write(to: zshrcURL, atomically: true, encoding: .utf8)
     }
 
+    /// Re-points an already-installed zsh hook block to `hookBinaryPath` if NotchCore moved (e.g. into `/Applications`).
+    @discardableResult
+    public static func syncIfInstalled(zshrcURL: URL, hookBinaryPath: String) -> Bool {
+        guard isInstalled(zshrcURL: zshrcURL),
+              let content = try? String(contentsOf: zshrcURL, encoding: .utf8) else {
+            return false
+        }
+        let expectedQuoted = "'" + hookBinaryPath.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        let needsUpdate = !content.contains(expectedQuoted) || !content.contains("--seq")
+        guard needsUpdate else { return false }
+        return (try? install(zshrcURL: zshrcURL, hookBinaryPath: hookBinaryPath)) != nil
+    }
+
     private static func removeBlock(from content: String) -> String {
         guard let startRange = content.range(of: startMarker),
               let endRange = content.range(of: endMarker, range: startRange.upperBound..<content.endIndex) else {

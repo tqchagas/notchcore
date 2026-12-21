@@ -294,6 +294,23 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     public func start() async {
         guard state != .running else { return }
         state = .running
+        if let hookBinary = AppBranding.bundledHookBinaryPath {
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let antigravityURL = home.appendingPathComponent(".gemini/config/hooks.json")
+            let claudeURL = home.appendingPathComponent(".claude/settings.json")
+            let codexURL = home.appendingPathComponent(".codex/config.toml")
+            Task.detached(priority: .utility) {
+                let synced = HookConfigInstaller.syncInstalledHooksIfNeeded(
+                    antigravityURL: antigravityURL,
+                    claudeURL: claudeURL,
+                    codexURL: codexURL,
+                    hookBinaryPath: hookBinary
+                )
+                if !synced.isEmpty {
+                    NotchLogger.agent.info("Auto-synced hook binary path for: \(synced.joined(separator: ", "), privacy: .public)")
+                }
+            }
+        }
         seedTask?.cancel()
         seedTask = Task { [weak self] in
             let seeded = await Task.detached(priority: .utility) {

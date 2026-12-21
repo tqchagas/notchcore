@@ -55,7 +55,20 @@ struct NotchCoreApp: App {
             Button("Re-attach All Menu Bar Popovers") {
                 appDelegate.windowController?.viewModel.detachManager.reattachAll()
             }
+            Toggle("Launch at Login", isOn: Binding(
+                get: { appDelegate.registry.launchAtLogin.isEnabled },
+                set: { appDelegate.registry.launchAtLogin.setEnabled($0) }
+            ))
+            if appDelegate.registry.launchAtLogin.status == .requiresApproval {
+                Button("Approve in System Settings…") {
+                    appDelegate.registry.launchAtLogin.openLoginItemsSettings()
+                }
+            }
+            Button("Settings…") {
+                appDelegate.windowController?.expand(tabID: "settings")
+            }
             Divider()
+            Text("\(AppBranding.displayName) \(AppBranding.versionDisplayString)")
             Button("Quit \(AppBranding.displayName)") {
                 NSApplication.shared.terminate(nil)
             }
@@ -73,12 +86,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var keyboardCleanLock: KeyboardCleaningLockModule?
 
     private var caffeineStatusItem: NSStatusItem?
+    private var isDuplicateInstance = false
+    private var activateObserver: NSObjectProtocol?
+
+    private static let activateExistingNotification = Notification.Name("com.notchcore.activateExistingInstance")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if terminateIfAnotherInstanceIsRunning() {
+            return
+        }
+
         NSApp.setActivationPolicy(.accessory)
 
         let controller = NotchWindowController(registry: registry)
         self.windowController = controller
+
+        activateObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Self.activateExistingNotification,
+            object: nil,
+            queue: .main
+        ) { [weak controller] _ in
+            Task { @MainActor in
+                controller?.expand()
+            }
+        }
 
         let nowPlaying = NowPlayingModule()
         let aiUsage = AIUsageModule(settings: registry.settings, keychain: registry.keychain)
@@ -299,7 +330,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Keep Awake")
     }
 
+    private func terminateIfAnotherInstanceIsRunning() -> Bool {
+        let bundleID = Bundle.main.bundleIdentifier ?? AppBranding.bundleIdentifier
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { $0.processIdentifier != currentPID && !$0.isTerminated }
+        guard !others.isEmpty else { return false }
+
+        isDuplicateInstance = true
+        DistributedNotificationCenter.default().postNotificationName(
+            Self.activateExistingNotification,
+            object: nil,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+        NSApp.terminate(nil)
+        return true
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if isDuplicateInstance {
+            return .terminateNow
+        }
         windowController?.viewModel.detachManager.reattachAll()
         var replied = false
         let finishOnce: @MainActor () -> Void = {
@@ -319,6 +371,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let activateObserver {
+            DistributedNotificationCenter.default().removeObserver(activateObserver)
+            self.activateObserver = nil
+        }
+        guard !isDuplicateInstance else { return }
         unlink(AppBranding.ipcSocketURL.path)
     }
 }

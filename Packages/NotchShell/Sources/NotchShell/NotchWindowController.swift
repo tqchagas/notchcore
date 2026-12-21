@@ -148,6 +148,15 @@ public final class NotchWindowController: NSObject {
         let settings = viewModel.registry.settings
         panel.sharingType = settings.hideFromScreenCapture ? .none : .readOnly
 
+        let hideInFullscreen = !viewModel.displayMetrics.hasHardwareNotch && settings.hideVirtualPillInFullscreen
+        var behavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        if !hideInFullscreen {
+            behavior.insert(.fullScreenAuxiliary)
+        }
+        if panel.collectionBehavior != behavior {
+            panel.collectionBehavior = behavior
+        }
+
         let needsKey = viewModel.currentTabRequiresKeyFocus
         let allowsKey = (viewModel.presentation == .expanded) || needsKey
         panel.allowsKeyFocus = allowsKey
