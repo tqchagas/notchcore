@@ -21,6 +21,7 @@ public struct NotchRootView: View {
     @State private var hoverWorkItem: DispatchWorkItem?
     @State private var showLookQuickBar: Bool = false
     @State private var aiSubView: Int = 0 // 0 = Sessions, 1 = Quotas
+    @State private var hoveredDockTabID: String?
     @Namespace private var dockHighlightNamespace
 
     public init(
@@ -228,9 +229,10 @@ public struct NotchRootView: View {
     // MARK: - Floating Detached Bottom Dock Pill (NotchClippy Images 1–4)
 
     private var floatingBottomDockPill: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             ForEach(dockTabs) { tab in
                 let isSelected = viewModel.selectedTabID == tab.id
+                let isHovered = hoveredDockTabID == tab.id
                 let needsAttention = viewModel.registry.tabNeedsAttention(tab.id)
 
                 Button {
@@ -263,8 +265,8 @@ public struct NotchRootView: View {
                         }
                     }
                     .foregroundStyle(dockForeground(for: tab, isSelected: isSelected))
-                    .padding(.horizontal, isSelected ? 13 : 10)
-                    .frame(height: 32)
+                    .padding(.horizontal, isSelected ? 14 : 12)
+                    .frame(minWidth: isSelected ? nil : 42, minHeight: 34)
                     .background {
                         if isSelected {
                             if tab.usesAgentsGradient {
@@ -276,15 +278,29 @@ public struct NotchRootView: View {
                                     .fill(accentColor)
                                     .matchedGeometryEffect(id: "dock-active-pill", in: dockHighlightNamespace)
                             }
+                        } else if isHovered {
+                            Capsule()
+                                .fill(Color.white.opacity(0.11))
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .contentShape(Capsule())
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        if hovering {
+                            hoveredDockTabID = tab.id
+                        } else if hoveredDockTabID == tab.id {
+                            hoveredDockTabID = nil
                         }
                     }
                 }
-                .buttonStyle(.plain)
                 .help(tab.title)
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 4)
         .background {
             if appearance == .liquidGlass {
                 ZStack {
@@ -645,24 +661,30 @@ public struct NotchRootView: View {
                 if viewModel.selectedTabID == "ai" {
                     // Sessions / Quotas sub-toggle right beside Agents title
                     HStack(spacing: 2) {
-                        Button("Sessions") {
+                        Button {
                             withAnimation(NotchTheme.snappySpring) { aiSubView = 0 }
+                        } label: {
+                            Text("Sessions")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(aiSubView == 0 ? .white : NotchTheme.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(aiSubView == 0 ? Color.white.opacity(0.14) : Color.clear, in: Capsule())
+                                .contentShape(Capsule())
                         }
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(aiSubView == 0 ? .white : NotchTheme.textSecondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(aiSubView == 0 ? Color.white.opacity(0.14) : Color.clear, in: Capsule())
                         .buttonStyle(.plain)
 
-                        Button("Quotas") {
+                        Button {
                             withAnimation(NotchTheme.snappySpring) { aiSubView = 1 }
+                        } label: {
+                            Text("Quotas")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(aiSubView == 1 ? .white : NotchTheme.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(aiSubView == 1 ? Color.white.opacity(0.14) : Color.clear, in: Capsule())
+                                .contentShape(Capsule())
                         }
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(aiSubView == 1 ? .white : NotchTheme.textSecondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(aiSubView == 1 ? Color.white.opacity(0.14) : Color.clear, in: Capsule())
                         .buttonStyle(.plain)
                     }
                     .padding(2)
@@ -846,6 +868,8 @@ public struct NotchRootView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(NotchTheme.textSecondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
         }
@@ -1067,8 +1091,10 @@ private struct HeaderCircleButton: View {
                 }
                 .scaleEffect(isHovering ? 1.04 : 1.0)
                 .animation(.easeOut(duration: 0.14), value: isHovering)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .contentShape(Circle())
         .help(helpText)
         .onHover { isHovering = $0 }
     }
