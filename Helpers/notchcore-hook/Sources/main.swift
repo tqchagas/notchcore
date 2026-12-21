@@ -25,6 +25,7 @@ struct NotchCoreHookCLI {
         var explicitMode: String?
         var payload: [String: String] = [:]
         var positionalTail: [String] = []
+        var chainArgs: [String] = []
 
         var i = 1
         while i < args.count {
@@ -42,6 +43,8 @@ struct NotchCoreHookCLI {
                 if i + 1 < args.count { payload["pid"] = args[i + 1]; i += 2 } else { i += 1 }
             case "--seq":
                 if i + 1 < args.count { payload["seq"] = args[i + 1]; i += 2 } else { i += 1 }
+            case "--chain-arg":
+                if i + 1 < args.count { chainArgs.append(args[i + 1]); i += 2 } else { i += 1 }
             default:
                 positionalTail.append(arg)
                 i += 1
@@ -67,6 +70,7 @@ struct NotchCoreHookCLI {
 
         let socketPath = defaultSocketPath()
         guard let fd = connectWithTimeout(path: socketPath, timeoutMs: 250) else {
+            runChainedCommandIfNeeded(chainArgs: chainArgs, trailingArgs: positionalTail)
             failSafeExit(source: source, event: event)
         }
         defer { close(fd) }
@@ -83,6 +87,7 @@ struct NotchCoreHookCLI {
         )
 
         guard var encoded = try? JSONEncoder().encode(envelope) else {
+            runChainedCommandIfNeeded(chainArgs: chainArgs, trailingArgs: positionalTail)
             failSafeExit(source: source, event: event)
         }
         encoded.append(UInt8(ascii: "\n"))
@@ -107,6 +112,7 @@ struct NotchCoreHookCLI {
         }
 
         guard wrote else {
+            runChainedCommandIfNeeded(chainArgs: chainArgs, trailingArgs: positionalTail)
             failSafeExit(source: source, event: event)
         }
 
@@ -121,6 +127,25 @@ struct NotchCoreHookCLI {
         } else if source == "antigravity" {
             FileHandle.standardOutput.write(Data("{}\n".utf8))
         }
+
+        runChainedCommandIfNeeded(chainArgs: chainArgs, trailingArgs: positionalTail)
+    }
+
+    private static func runChainedCommandIfNeeded(chainArgs: [String], trailingArgs: [String]) {
+        guard let executable = chainArgs.first, !executable.isEmpty else { return }
+        let proc = Process()
+        if executable.hasPrefix("/") {
+            guard FileManager.default.isExecutableFile(atPath: executable) else { return }
+            proc.executableURL = URL(fileURLWithPath: executable)
+            proc.arguments = Array(chainArgs.dropFirst()) + trailingArgs
+        } else {
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            proc.arguments = chainArgs + trailingArgs
+        }
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        try? proc.run()
     }
 
     private static func failSafeExit(source: String, event: String) -> Never {

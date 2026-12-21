@@ -325,4 +325,84 @@ struct AgentActivityModuleTests {
         )
         #expect(second.isEmpty)
     }
+
+    @Test("Codex installer chains existing root notify without duplicate TOML keys and restores it on uninstall")
+    func codexInstallerChainsExistingNotifyAndRestores() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let configURL = dir.appendingPathComponent("config.toml")
+        let originalNotify = #"notify = ["/Users/dev/.codex/SkyComputerUseClient", "turn-ended"]"#
+        let initial = """
+        model = "gpt-5-codex"
+        \(originalNotify)
+
+        [projects."/tmp"]
+        trust_level = "trusted"
+        """
+        try initial.write(to: configURL, atomically: true, encoding: .utf8)
+
+        let bin = "/Applications/NotchCore.app/Contents/Helpers/notchcore-hook"
+        try HookConfigInstaller.installCodexHooks(configURL: configURL, hookBinaryPath: bin)
+        // Re-install idempotently
+        try HookConfigInstaller.installCodexHooks(configURL: configURL, hookBinaryPath: bin)
+
+        let installed = try String(contentsOf: configURL, encoding: .utf8)
+        let rootNotifyLines = installed
+            .components(separatedBy: "\n")
+            .prefix(while: { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("[") })
+            .filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("notify =") }
+
+        #expect(rootNotifyLines.count == 1)
+        #expect(installed.contains("\"--chain-arg\", \"/Users/dev/.codex/SkyComputerUseClient\", \"--chain-arg\", \"turn-ended\""))
+
+        // Uninstall restores the exact original notify line
+        try HookConfigInstaller.uninstallCodexHooks(configURL: configURL)
+        let restored = try String(contentsOf: configURL, encoding: .utf8)
+        #expect(!HookConfigInstaller.isCodexInstalled(configURL: configURL))
+        #expect(restored.contains(originalNotify))
+        #expect(restored.contains("[projects.\"/tmp\"]"))
+    }
+
+    @Test("syncInstalledHooksIfNeeded repairs Codex config with duplicate root notify keys")
+    func syncRepairsDuplicateCodexNotify() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let agyURL = dir.appendingPathComponent("hooks.json")
+        let claudeURL = dir.appendingPathComponent("settings.json")
+        let codexURL = dir.appendingPathComponent("config.toml")
+        let bin = "/Applications/NotchCore.app/Contents/Helpers/notchcore-hook"
+
+        let broken = """
+        model = "gpt-6.3-astra"
+        notify = ["/Users/dev/SkyComputerUseClient", "turn-ended"]
+
+        # >>> NotchCore Codex Notify >>>
+        notify = ["\(bin)", "codex", "--event", "notify"]
+        # <<< NotchCore Codex Notify <<<
+
+        [projects."/tmp"]
+        trust_level = "trusted"
+        """
+        try broken.write(to: codexURL, atomically: true, encoding: .utf8)
+
+        let synced = HookConfigInstaller.syncInstalledHooksIfNeeded(
+            antigravityURL: agyURL,
+            claudeURL: claudeURL,
+            codexURL: codexURL,
+            hookBinaryPath: bin
+        )
+        #expect(synced == ["codex"])
+
+        let repaired = try String(contentsOf: codexURL, encoding: .utf8)
+        let rootNotifyLines = repaired
+            .components(separatedBy: "\n")
+            .prefix(while: { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("[") })
+            .filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("notify =") }
+        #expect(rootNotifyLines.count == 1)
+        #expect(repaired.contains("\"--chain-arg\", \"/Users/dev/SkyComputerUseClient\", \"--chain-arg\", \"turn-ended\""))
+    }
 }

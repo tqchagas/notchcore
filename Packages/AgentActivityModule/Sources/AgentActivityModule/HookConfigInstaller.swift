@@ -4,6 +4,7 @@ public enum HookConfigInstaller {
     private static let claudeMarker = "notchcore-hook"
     private static let codexStartMarker = "# >>> NotchCore Codex Notify >>>"
     private static let codexEndMarker = "# <<< NotchCore Codex Notify <<<"
+    private static let codexSavedNotifyPrefix = "# notchcore-original-notify-b64: "
 
     private static let claudeEvents = [
         "SessionStart",
@@ -105,12 +106,34 @@ public enum HookConfigInstaller {
             content = try String(contentsOf: configURL, encoding: .utf8)
         }
 
+        // Preserve any previously saved original notify line before stripping our fenced block.
+        var originalNotifySnippet = extractSavedOriginalCodexNotify(from: content)
         content = removeCodexBlock(from: content)
-        let block = """
-        \(codexStartMarker)
-        notify = [\(tomlString(hookBinaryPath)), "codex", "--event", "notify"]
-        \(codexEndMarker)
-        """
+
+        // Check for any existing root-level `notify = [...]` so we never emit duplicate TOML keys.
+        let extracted = extractAndRemoveRootCodexNotify(from: content)
+        content = extracted.remainingContent
+        if let found = extracted.removedNotifyBlock, !found.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            originalNotifySnippet = found
+        }
+
+        var notifyArgs = [hookBinaryPath, "codex", "--event", "notify"]
+        if let originalNotifySnippet {
+            let chained = parseTomlStringArray(from: originalNotifySnippet)
+            for item in chained {
+                notifyArgs.append("--chain-arg")
+                notifyArgs.append(item)
+            }
+        }
+
+        var blockLines: [String] = [codexStartMarker]
+        if let originalNotifySnippet, let b64 = originalNotifySnippet.data(using: .utf8)?.base64EncodedString() {
+            blockLines.append("\(codexSavedNotifyPrefix)\(b64)")
+        }
+        let serializedArgs = notifyArgs.map { tomlString($0) }.joined(separator: ", ")
+        blockLines.append("notify = [\(serializedArgs)]")
+        blockLines.append(codexEndMarker)
+        let block = blockLines.joined(separator: "\n")
 
         // Insert at TOML root scope (before the first [table] section) so Codex parses `notify` at top level.
         let updated = insertCodexBlockAtRoot(block, into: content)
@@ -120,7 +143,14 @@ public enum HookConfigInstaller {
     public static func uninstallCodexHooks(configURL: URL) throws {
         guard FileManager.default.fileExists(atPath: configURL.path) else { return }
         let content = try String(contentsOf: configURL, encoding: .utf8)
-        let updated = removeCodexBlock(from: content)
+        let savedOriginal = extractSavedOriginalCodexNotify(from: content)
+        var updated = removeCodexBlock(from: content)
+        if let savedOriginal, !savedOriginal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Only restore if no root notify already exists.
+            if extractAndRemoveRootCodexNotify(from: updated).removedNotifyBlock == nil {
+                updated = insertCodexBlockAtRoot(savedOriginal, into: updated)
+            }
+        }
         try updated.write(to: configURL, atomically: true, encoding: .utf8)
     }
 
@@ -243,7 +273,7 @@ public enum HookConfigInstaller {
 
         if isCodexInstalled(configURL: codexURL),
            let content = try? String(contentsOf: codexURL, encoding: .utf8),
-           !content.contains(expectedToml) {
+           (!content.contains(expectedToml) || hasDuplicateRootCodexNotify(in: content)) {
             if (try? installCodexHooks(configURL: codexURL, hookBinaryPath: hookBinaryPath)) != nil {
                 updated.append("codex")
             }
@@ -261,6 +291,167 @@ public enum HookConfigInstaller {
         let fullRange = startRange.lowerBound..<endRange.upperBound
         mutable.removeSubrange(fullRange)
         return mutable.trimmingCharacters(in: .whitespacesAndNewlines) + (mutable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "\n")
+    }
+
+    private static func extractSavedOriginalCodexNotify(from content: String) -> String? {
+        guard let startRange = content.range(of: codexStartMarker),
+              let endRange = content.range(of: codexEndMarker, range: startRange.upperBound..<content.endIndex) else {
+            return nil
+        }
+        let block = String(content[startRange.lowerBound..<endRange.upperBound])
+        for line in block.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix(codexSavedNotifyPrefix) {
+                let b64 = String(trimmed.dropFirst(codexSavedNotifyPrefix.count)).trimmingCharacters(in: .whitespaces)
+                if let data = Data(base64Encoded: b64),
+                   let decoded = String(data: data, encoding: .utf8) {
+                    return decoded
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func hasDuplicateRootCodexNotify(in content: String) -> Bool {
+        let lines = content.components(separatedBy: "\n")
+        var count = 0
+        for line in lines {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("[") && !t.hasPrefix("#") { break }
+            if isRootNotifyAssignmentLine(t) {
+                count += 1
+            }
+        }
+        return count > 1
+    }
+
+    private static func isRootNotifyAssignmentLine(_ trimmedLine: String) -> Bool {
+        guard trimmedLine.hasPrefix("notify") else { return false }
+        let rest = trimmedLine.dropFirst("notify".count).drop(while: { $0 == " " || $0 == "\t" })
+        return rest.first == "="
+    }
+
+    /// Removes any top-level `notify = ...` assignment (single-line or multi-line array) in TOML root scope.
+    private static func extractAndRemoveRootCodexNotify(from content: String) -> (remainingContent: String, removedNotifyBlock: String?) {
+        let lines = content.components(separatedBy: "\n")
+        var keptLines: [String] = []
+        var removedBlocks: [String] = []
+        var inTableSection = false
+        var i = 0
+
+        while i < lines.count {
+            let line = lines[i]
+            let t = line.trimmingCharacters(in: .whitespaces)
+
+            if !inTableSection && t.hasPrefix("[") && !t.hasPrefix("#") {
+                inTableSection = true
+            }
+
+            if !inTableSection && isRootNotifyAssignmentLine(t) {
+                var captured = [line]
+                var depth = bracketBalance(in: line)
+                while depth > 0 && (i + 1) < lines.count {
+                    i += 1
+                    captured.append(lines[i])
+                    depth += bracketBalance(in: lines[i])
+                }
+                removedBlocks.append(captured.joined(separator: "\n"))
+                i += 1
+                continue
+            }
+
+            keptLines.append(line)
+            i += 1
+        }
+
+        let remaining = keptLines.joined(separator: "\n")
+        return (remaining, removedBlocks.first)
+    }
+
+    private static func bracketBalance(in line: String) -> Int {
+        var inDoubleQuotes = false
+        var inSingleQuotes = false
+        var escaped = false
+        var balance = 0
+
+        for ch in line {
+            if escaped {
+                escaped = false
+                continue
+            }
+            if inDoubleQuotes {
+                if ch == "\\" { escaped = true }
+                else if ch == "\"" { inDoubleQuotes = false }
+                continue
+            }
+            if inSingleQuotes {
+                if ch == "'" { inSingleQuotes = false }
+                continue
+            }
+            if ch == "#" { break }
+            if ch == "\"" { inDoubleQuotes = true }
+            else if ch == "'" { inSingleQuotes = true }
+            else if ch == "[" { balance += 1 }
+            else if ch == "]" { balance -= 1 }
+        }
+        return balance
+    }
+
+    /// Extracts string elements from a TOML string array assignment like `notify = ["/path/app", "turn-ended"]`.
+    private static func parseTomlStringArray(from assignment: String) -> [String] {
+        guard let openIdx = assignment.firstIndex(of: "[") else { return [] }
+        var items: [String] = []
+        var i = assignment.index(after: openIdx)
+
+        while i < assignment.endIndex {
+            let ch = assignment[i]
+            if ch == "]" { break }
+            if ch == "#" {
+                while i < assignment.endIndex && assignment[i] != "\n" {
+                    i = assignment.index(after: i)
+                }
+                continue
+            }
+            if ch == "\"" {
+                i = assignment.index(after: i)
+                var value = ""
+                var escaped = false
+                while i < assignment.endIndex {
+                    let c = assignment[i]
+                    if escaped {
+                        switch c {
+                        case "n": value.append("\n")
+                        case "t": value.append("\t")
+                        case "r": value.append("\r")
+                        case "\\": value.append("\\")
+                        case "\"": value.append("\"")
+                        default: value.append(c)
+                        }
+                        escaped = false
+                    } else if c == "\\" {
+                        escaped = true
+                    } else if c == "\"" {
+                        break
+                    } else {
+                        value.append(c)
+                    }
+                    i = assignment.index(after: i)
+                }
+                items.append(value)
+            } else if ch == "'" {
+                i = assignment.index(after: i)
+                var value = ""
+                while i < assignment.endIndex && assignment[i] != "'" {
+                    value.append(assignment[i])
+                    i = assignment.index(after: i)
+                }
+                items.append(value)
+            }
+            if i < assignment.endIndex {
+                i = assignment.index(after: i)
+            }
+        }
+        return items
     }
 
     private static func insertCodexBlockAtRoot(_ block: String, into content: String) -> String {
