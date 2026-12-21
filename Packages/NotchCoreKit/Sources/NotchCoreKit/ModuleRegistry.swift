@@ -6,7 +6,6 @@ import SwiftUI
 public final class ModuleRegistry {
     public let settings: SettingsStore
     public let permissions: PermissionCenter
-    public let keychain: KeychainStore
     public let ipcBroker: LocalIPCBroker
     public let liveActivities: LiveActivityCoordinator
     public let launchAtLogin: LaunchAtLoginManager
@@ -17,14 +16,12 @@ public final class ModuleRegistry {
     public init(
         settings: SettingsStore = SettingsStore(),
         permissions: PermissionCenter = PermissionCenter(),
-        keychain: KeychainStore = KeychainStore(),
         ipcBroker: LocalIPCBroker = LocalIPCBroker(),
         liveActivities: LiveActivityCoordinator? = nil,
         launchAtLogin: LaunchAtLoginManager = LaunchAtLoginManager()
     ) {
         self.settings = settings
         self.permissions = permissions
-        self.keychain = keychain
         self.ipcBroker = ipcBroker
         self.launchAtLogin = launchAtLogin
         let coordinator = liveActivities ?? LiveActivityCoordinator(maxVisibleSlots: settings.maxVisibleLiveActivitySlots)

@@ -121,8 +121,9 @@ public final class SettingsStore {
         self.autoCollapseOnOutsideClick = defaults.object(forKey: Keys.autoCollapseOnOutsideClick) as? Bool ?? true
         self.maxVisibleLiveActivitySlots = defaults.object(forKey: Keys.maxVisibleLiveActivitySlots) as? Int ?? 3
         self.targetDisplayID = UInt32(defaults.integer(forKey: Keys.targetDisplayID))
-        var order = defaults.stringArray(forKey: Keys.aiProviderOrder) ?? ["antigravity", "codex", "claude", "cursor", "copilot"]
-        order.removeAll { $0 == "gemini" }
+        var order = defaults.stringArray(forKey: Keys.aiProviderOrder) ?? ["antigravity", "codex", "claude"]
+        let removedProviders: Set<String> = ["gemini", "cursor", "copilot"]
+        order.removeAll { removedProviders.contains($0) }
         if !order.contains("antigravity") {
             order.insert("antigravity", at: 0)
         }

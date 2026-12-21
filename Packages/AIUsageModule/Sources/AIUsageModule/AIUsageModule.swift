@@ -41,7 +41,6 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
     }
 
     private let settings: SettingsStore
-    private let keychain: KeychainStore
     private let providers: [String: any AIUsageProvider]
     @ObservationIgnored private nonisolated(unsafe) var pollTask: Task<Void, Never>?
     @ObservationIgnored private var inFlightRefresh: Task<Void, Never>?
@@ -52,9 +51,8 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
     @ObservationIgnored public let toastStream: AsyncStream<NotchToast>
     @ObservationIgnored private var lastAlertedTierByKey: [String: Double] = [:]
 
-    public init(settings: SettingsStore, keychain: KeychainStore) {
+    public init(settings: SettingsStore) {
         self.settings = settings
-        self.keychain = keychain
         self.pinTopProviderOnPill = UserDefaults.standard.bool(forKey: "notchcore.ai.pinTopProviderOnPill")
         if UserDefaults.standard.object(forKey: "notchcore.ai.playAlertSound") != nil {
             self.playAlertSound = UserDefaults.standard.bool(forKey: "notchcore.ai.playAlertSound")
@@ -77,15 +75,11 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
             sessionsDir: home.appendingPathComponent(".codex/sessions"),
             authFileURL: home.appendingPathComponent(".codex/auth.json")
         )
-        let cursor = CursorUsageProvider(keychain: keychain)
-        let copilot = CopilotUsageProvider(keychain: keychain)
 
         self.providers = [
             "antigravity": antigravity,
             "claude": claude,
-            "codex": codex,
-            "cursor": cursor,
-            "copilot": copilot
+            "codex": codex
         ]
     }
 
@@ -330,7 +324,7 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
     }
 
     public func makeSettingsView() -> AnyView {
-        AnyView(AIUsageSettingsView(module: self, settings: settings, keychain: keychain, onReload: { [weak self] in
+        AnyView(AIUsageSettingsView(module: self, settings: settings, onReload: { [weak self] in
             Task { await self?.refreshNow() }
         }))
     }
@@ -548,12 +542,7 @@ private struct AIUsageSectionView: View {
 private struct AIUsageSettingsView: View {
     @Bindable var module: AIUsageModule
     @Bindable var settings: SettingsStore
-    let keychain: KeychainStore
     let onReload: () -> Void
-
-    @State private var cursorToken = ""
-    @State private var copilotToken = ""
-    @State private var tokenError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -597,78 +586,6 @@ private struct AIUsageSettingsView: View {
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                 }
-            }
-
-            HStack(spacing: 8) {
-                SecureField("Cursor Token (optional)", text: $cursorToken)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
-                    }
-                Button("Save") {
-                    let trimmed = cursorToken.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
-                    do {
-                        try keychain.setString(trimmed, account: "ai.cursor.token")
-                        cursorToken = ""
-                        tokenError = nil
-                        onReload()
-                    } catch {
-                        tokenError = error.localizedDescription
-                    }
-                }
-                .disabled(cursorToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.blue, isProminent: !cursorToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                Button("Clear") {
-                    try? keychain.delete(account: "ai.cursor.token")
-                    onReload()
-                }
-                .buttonStyle(NotchPillButtonStyle())
-            }
-
-            HStack(spacing: 8) {
-                SecureField("GitHub Copilot Token (optional)", text: $copilotToken)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
-                    }
-                Button("Save") {
-                    let trimmed = copilotToken.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
-                    do {
-                        try keychain.setString(trimmed, account: "ai.copilot.token")
-                        copilotToken = ""
-                        tokenError = nil
-                        onReload()
-                    } catch {
-                        tokenError = error.localizedDescription
-                    }
-                }
-                .disabled(copilotToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.blue, isProminent: !copilotToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                Button("Clear") {
-                    try? keychain.delete(account: "ai.copilot.token")
-                    onReload()
-                }
-                .buttonStyle(NotchPillButtonStyle())
-            }
-
-            if let tokenError {
-                Text(tokenError)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(NotchTheme.amber)
             }
         }
     }

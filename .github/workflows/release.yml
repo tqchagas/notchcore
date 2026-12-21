@@ -35,7 +35,6 @@ jobs:
             ClipboardModule \
             CommandPaletteModule \
             ProcessManagerModule \
-            FaceUnlockModule \
             PomodoroModule \
             KeepAwakeModule; do
             swift test --package-path "Packages/$pkg"

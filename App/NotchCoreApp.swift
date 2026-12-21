@@ -5,7 +5,6 @@ import ClipboardModule
 import CommandPaletteModule
 import Darwin
 import DeviceBatteryModule
-import FaceUnlockModule
 import KeepAwakeModule
 import NotchCoreKit
 import NotchShell
@@ -138,7 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let nowPlaying = NowPlayingModule()
-        let aiUsage = AIUsageModule(settings: registry.settings, keychain: registry.keychain)
+        let aiUsage = AIUsageModule(settings: registry.settings)
         let pomodoro = PomodoroModule()
         let keepAwake = KeepAwakeModule()
         self.keepAwake = keepAwake
@@ -163,7 +162,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller?.restorePreviousAppIfNeeded()
         }
         let cameraMirror = CameraMirrorModule(permissions: registry.permissions)
-        let faceUnlock = FaceUnlockModule(keychain: registry.keychain, permissions: registry.permissions)
 
         let palette = CommandPaletteModule()
         palette.onRequestCollapse = { [weak controller] in
@@ -359,7 +357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 PaletteAction(id: "act-kbd-light", title: "Toggle Keyboard Backlight", subtitle: "Kill or restore keyboard illumination", iconSystemName: "light.max") {
                     keyboardBacklight?.toggleKill()
                 },
-                PaletteAction(id: "act-ai-refresh", title: "Refresh AI Limits Now", subtitle: "Poll Antigravity, Codex, Claude, Cursor & Copilot", iconSystemName: "sparkles") {
+                PaletteAction(id: "act-ai-refresh", title: "Refresh AI Limits Now", subtitle: "Poll Antigravity, Codex & Claude", iconSystemName: "sparkles") {
                     Task { await aiUsage?.refreshNow() }
                     controller?.expand(tabID: "ai")
                 },
@@ -389,7 +387,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registry.register(screenshotShelf)
         registry.register(clipboard)
         registry.register(cameraMirror)
-        registry.register(faceUnlock)
 
         installCaffeineMenuBarButton()
         observeCaffeineState()

@@ -11,6 +11,4 @@ public enum NotchLogger {
     public static let terminal = Logger(subsystem: subsystem, category: "terminal")
     public static let nowPlaying = Logger(subsystem: subsystem, category: "nowplaying")
     public static let clipboard = Logger(subsystem: subsystem, category: "clipboard")
-    public static let faceUnlock = Logger(subsystem: subsystem, category: "faceunlock")
-    public static let keychain = Logger(subsystem: subsystem, category: "keychain")
 }

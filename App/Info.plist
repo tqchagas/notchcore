@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.1</string>
+	<string>1.0.2</string>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>3</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>
@@ -31,7 +31,7 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>NotchCore uses AppleEvents to control Spotify and Apple Music playback and volume.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>NotchCore uses the camera on-device for Face Unlock.</string>
+	<string>NotchCore uses the camera on-device for Camera Mirror.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>NotchCore reads connected AirPods and Bluetooth accessory battery levels.</string>
 </dict>

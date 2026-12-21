@@ -4,7 +4,6 @@ import Foundation
 public enum AppBranding {
     public static let displayName = "NotchCore"
     public static let bundleIdentifier = "com.notchcore.app"
-    public static let keychainService = "com.notchcore.app"
     public static let appSupportSubdirectory = "NotchCore"
     public static let ipcSocketFilename = "ipc.sock"
     public static let githubRepositoryURL = URL(string: "https://github.com/tqchagas/notchcore")!

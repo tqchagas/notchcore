@@ -7,7 +7,7 @@
 [![Platform](https://img.shields.io/badge/macOS-15.0%2B%20Sequoia%20%7C%2026%2B%20Tahoe-000000?style=flat-square&logo=apple)](https://www.apple.com/macos/)
 [![Swift](https://img.shields.io/badge/Swift-6.0%20Strict%20Concurrency-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org/)
 [![UI](https://img.shields.io/badge/UI-100%25%20SwiftUI%20%2B%20AppKit-0A84FF?style=flat-square)](#visual-design--dual-looks)
-[![Architecture](https://img.shields.io/badge/Architecture-18%20SwiftPM%20Modules-30D158?style=flat-square)](#architecture)
+[![Architecture](https://img.shields.io/badge/Architecture-17%20SwiftPM%20Modules-30D158?style=flat-square)](#architecture)
 [![Privacy](https://img.shields.io/badge/Privacy-Local--First%20%7C%20Zero%20Telemetry-BF5AF2?style=flat-square)](#permissions--privacy)
 
 </div>
@@ -16,7 +16,7 @@
 
 **NotchCore** transforms the MacBook hardware notch — or a floating virtual pill on external displays and non-notch Macs — into a fast, zero-bloat productivity hub built specifically for developers and power users.
 
-It combines **iOS-grade Dynamic Island fluid physics**, a **multi-agent AI command center** (Google Antigravity, Claude Code, OpenAI Codex, Cursor, and GitHub Copilot), **Raycast-inspired daily utilities** (Quick Math, Quicklinks, Clipboard Carousel with on-device OCR, Process Killer), and **macOS hardware controls** (Tahoe Volume HUD replacement, AirPods manager, Keep Awake, Keyboard Backlight, and Cleaning Lock) into a single native Apple Silicon app.
+It combines **iOS-grade Dynamic Island fluid physics**, a **multi-agent AI command center** (Google Antigravity, Claude Code, and OpenAI Codex), **Raycast-inspired daily utilities** (Quick Math, Quicklinks, Clipboard Carousel with on-device OCR, Screenshot Palette, Process Killer), and **macOS hardware controls** (Tahoe Volume HUD replacement, AirPods manager, Keep Awake, Keyboard Backlight, and Cleaning Lock) into a single native Apple Silicon app.
 
 ---
 
@@ -49,7 +49,7 @@ Monitor every AI coding session and rate-limit window without switching windows 
   - Shows an **amber attention badge** on the floating dock's `Agents` icon whenever any agent is blocked on approval or waiting for your reply.
   - Displays live `5h` / `7d` quota pills right in the `Agents` top-right header.
 - **Multi-Provider AI Usage Tracker & 3-Zone Proactive Alerts:**
-  - Supports **Antigravity** (live `agy usage --json` Gemini Models & 3P pools), **OpenAI Codex** (live `wham/usage` 5h/7d windows + local rollout JSONL fallback), **Claude Code** (incremental JSONL tailer + cost calculation), **Cursor**, and **GitHub Copilot**.
+  - Supports **Antigravity** (live `agy usage --json` Gemini Models & 3P pools), **OpenAI Codex** (live `wham/usage` 5h/7d windows + local rollout JSONL fallback), and **Claude Code** (incremental JSONL tailer + cost calculation).
   - **Smart 3-Zone Alert Rules:**
     - `0–69%` **Calm:** Silent (optional toggle to pin your top provider to the collapsed pill).
     - `70–84%` **Heads-up:** Transient amber drop-down toast + optional chime (no persistent pill clutter).
@@ -90,7 +90,6 @@ Monitor every AI coding session and rate-limit window without switching windows 
 - **System Stats:** Live CPU & Memory ring gauges with a rolling gradient area sparkline on Home.
 - **Keyboard Backlight:** Dynamic `CoreBrightness` keyboard illumination control with a compact notch HUD.
 - **Keyboard Cleaning Lock & Clean Screen:** Blocks all keyboard input while wiping your Mac (`⌘⎋` instant unlock) plus optional multi-display blackout mode.
-- **Face Unlock:** On-device Apple Vision feature prints, multi-frame blink/pose liveness verification, and Keychain-only credential storage behind a pluggable `ScreenUnlockDriver`.
 - **Shell Activity:** Opt-in `~/.zshrc` `preexec`/`precmd` hook turning long-running terminal commands (>3s) into live notch activities with zero prompt latency.
 - **Menu Bar Detach:** Pop any notch tab out into a standalone macOS menu-bar popover at any time.
 
@@ -116,10 +115,10 @@ NotchCore uses a **Core + Feature Packages** SwiftPM architecture compiled into 
 ```text
 NotchCore.app (App/NotchCoreApp.swift)
 ├── NotchShell             # NSPanel window controller, NotchShape, Black/Liquid Glass, Floating Dock, Tools Hub
-├── NotchCoreKit           # Module protocols, LiveActivityCoordinator, LocalIPCBroker, Design System, Keychain, Settings
+├── NotchCoreKit           # Module protocols, LiveActivityCoordinator, LocalIPCBroker, Design System, LaunchAtLogin, Settings
 ├── Helpers/notchcore-hook # Lightweight Unix-socket CLI bridge for Antigravity, Claude Code, Codex & zsh hooks
-└── Feature Packages (16 isolated local SwiftPM modules)
-    ├── AIUsageModule         (Antigravity agy usage, Codex wham/usage, Claude JSONL, Cursor, Copilot)
+└── Feature Packages (15 isolated local SwiftPM modules)
+    ├── AIUsageModule         (Antigravity agy usage, Codex wham/usage, Claude JSONL)
     ├── AgentActivityModule   (Multi-session Agents hub, hooks installers, Allow/Deny IPC overlays)
     ├── ShellActivityModule   (Opt-in ~/.zshrc preexec/precmd hook)
     ├── TerminalModule        (Persistent multi-session SwiftTerm PTY)
@@ -133,8 +132,7 @@ NotchCore.app (App/NotchCoreApp.swift)
     ├── SystemStatsModule     (CPU/Memory gauges & sparkline)
     ├── PomodoroModule        (Focus presets & drift-free stopwatch)
     ├── KeepAwakeModule       (IOPMAssertion Caffeine + menu-bar toggle)
-    ├── UtilitiesModule       (Camera Mirror, Keyboard Backlight, Keyboard Cleaning Lock)
-    └── FaceUnlockModule      (On-device Apple Vision enrollment & liveness)
+    └── UtilitiesModule       (Camera Mirror, Keyboard Backlight, Keyboard Cleaning Lock)
 ```
 
 ### Local Hook IPC Protocol (`notchcore-hook`)
@@ -153,15 +151,15 @@ Agent and shell hooks communicate with the running app over a local Unix domain 
 
 ## Permissions & Privacy
 
-NotchCore is **100% local-first** with zero telemetry, zero analytics, and zero third-party cloud relays. All API keys, OAuth tokens, and face prints are stored strictly in the **macOS Keychain**.
+NotchCore is **100% local-first** with zero telemetry, zero analytics, zero Keychain access prompts, and zero third-party cloud relays.
 
 Every macOS permission is **optional** and requested only when you enable the specific feature that needs it:
 
 | Permission | Required By | What Happens Without It |
 | :--- | :--- | :--- |
-| **Accessibility** | System Volume HUD replacement, Keyboard Cleaning Lock, Clipboard Auto-Paste, Face Unlock typing | All other modules work normally; stock macOS Volume HUD stays active. |
+| **Accessibility** | System Volume HUD replacement, Keyboard Cleaning Lock, Clipboard Auto-Paste | All other modules work normally; stock macOS Volume HUD stays active. |
 | **Automation** | Now Playing controls for Spotify & Apple Music | Read-only metadata still works; transport controls prompt once. |
-| **Camera** | Camera Mirror, Face Unlock | Camera never initializes until you open Mirror or enroll Face Unlock. |
+| **Camera** | Camera Mirror | Camera never initializes until you open Mirror. |
 | **Screen Recording** | Interactive Screenshot Capture (`screencapture -i`) | Folder watching of native `⌘⇧4` screenshots still works without prompt. |
 
 ---
@@ -252,7 +250,6 @@ for pkg in \
   ClipboardModule \
   CommandPaletteModule \
   ProcessManagerModule \
-  FaceUnlockModule \
   PomodoroModule \
   KeepAwakeModule; do
   echo "=== Testing $pkg ==="

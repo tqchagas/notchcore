@@ -22,8 +22,6 @@ packages:
     path: Packages/NowPlayingModule
   ClipboardModule:
     path: Packages/ClipboardModule
-  FaceUnlockModule:
-    path: Packages/FaceUnlockModule
   SystemStatsModule:
     path: Packages/SystemStatsModule
   PomodoroModule:
@@ -91,7 +89,6 @@ targets:
       - package: TerminalModule
       - package: NowPlayingModule
       - package: ClipboardModule
-      - package: FaceUnlockModule
       - package: SystemStatsModule
       - package: PomodoroModule
       - package: SystemHUDModule

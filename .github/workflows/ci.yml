@@ -28,7 +28,6 @@ jobs:
             ClipboardModule \
             CommandPaletteModule \
             ProcessManagerModule \
-            FaceUnlockModule \
             PomodoroModule \
             KeepAwakeModule; do
             echo "=== Testing $pkg ==="
