@@ -68,4 +68,22 @@ struct ClipboardModuleTests {
 
         await store.close()
     }
+
+    @Test("showCopyToast defaults to true and persists toggle changes in UserDefaults")
+    @MainActor
+    func showCopyToastPersistence() throws {
+        let suiteName = "com.notchcore.test.clipboard.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let dbURL = dir.appendingPathComponent("clip.sqlite")
+
+        let first = ClipboardModule(dbURL: dbURL, userDefaults: defaults)
+        #expect(first.showCopyToast == true)
+
+        first.showCopyToast = false
+        let reloaded = ClipboardModule(dbURL: dbURL, userDefaults: defaults)
+        #expect(reloaded.showCopyToast == false)
+    }
 }

@@ -40,16 +40,24 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
     public private(set) var allRecentEntries: [ClipboardEntry] = []
     public var autoPasteEnabled: Bool = false {
         didSet {
-            UserDefaults.standard.set(autoPasteEnabled, forKey: "notchcore.clipboard.autoPasteEnabled")
+            userDefaults.set(autoPasteEnabled, forKey: "notchcore.clipboard.autoPasteEnabled")
         }
     }
     public var fetchPageTitlesEnabled: Bool = false {
         didSet {
-            UserDefaults.standard.set(fetchPageTitlesEnabled, forKey: "notchcore.clipboard.fetchPageTitles")
+            userDefaults.set(fetchPageTitlesEnabled, forKey: "notchcore.clipboard.fetchPageTitles")
+        }
+    }
+    public var showCopyToast: Bool = true {
+        didSet {
+            userDefaults.set(showCopyToast, forKey: Self.showCopyToastKey)
         }
     }
 
+    private static let showCopyToastKey = "notchcore.clipboard.showCopyToast"
+
     @ObservationIgnored private let store: ClipboardStore
+    @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private nonisolated(unsafe) var pollTask: Task<Void, Never>?
     @ObservationIgnored private nonisolated(unsafe) var searchTask: Task<Void, Never>?
     @ObservationIgnored private var lastChangeCount: Int = NSPasteboard.general.changeCount
@@ -66,10 +74,17 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
 
     public var onRequestCollapseAndRestoreApp: (() -> Void)?
 
-    public init(dbURL: URL = AppBranding.appSupportDirectory.appendingPathComponent("clipboard.sqlite")) {
+    public init(
+        dbURL: URL = AppBranding.appSupportDirectory.appendingPathComponent("clipboard.sqlite"),
+        userDefaults: UserDefaults = .standard
+    ) {
         self.store = ClipboardStore(dbURL: dbURL)
-        self.autoPasteEnabled = UserDefaults.standard.bool(forKey: "notchcore.clipboard.autoPasteEnabled")
-        self.fetchPageTitlesEnabled = UserDefaults.standard.bool(forKey: "notchcore.clipboard.fetchPageTitles")
+        self.userDefaults = userDefaults
+        self.autoPasteEnabled = userDefaults.bool(forKey: "notchcore.clipboard.autoPasteEnabled")
+        self.fetchPageTitlesEnabled = userDefaults.bool(forKey: "notchcore.clipboard.fetchPageTitles")
+        if userDefaults.object(forKey: Self.showCopyToastKey) != nil {
+            self.showCopyToast = userDefaults.bool(forKey: Self.showCopyToastKey)
+        }
         let t = AsyncStream.makeStream(of: NotchToast.self)
         self.toastStream = t.stream
         self.toastContinuation = t.continuation
@@ -189,16 +204,18 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
                 }
             }
 
-            let preview = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ")
-            let clipped = preview.count > 36 ? String(preview.prefix(36)) + "…" : preview
-            toastContinuation?.yield(NotchToast(
-                title: "Copied to clipboard",
-                subtitle: "\(clipped) · \(entries.count) items",
-                iconSystemName: "doc.on.clipboard.fill",
-                accentColorName: "purple",
-                targetTabID: tabID,
-                duration: 2.6
-            ))
+            if showCopyToast {
+                let preview = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ")
+                let clipped = preview.count > 36 ? String(preview.prefix(36)) + "…" : preview
+                toastContinuation?.yield(NotchToast(
+                    title: "Copied to clipboard",
+                    subtitle: "\(clipped) · \(entries.count) items",
+                    iconSystemName: "doc.on.clipboard.fill",
+                    accentColorName: "purple",
+                    targetTabID: tabID,
+                    duration: 2.6
+                ))
+            }
         } else if let rawImgData = pb.data(forType: .png) ?? pb.data(forType: .tiff) {
             let isPNG = pb.data(forType: .png) != nil
             let id = UUID().uuidString
@@ -227,14 +244,16 @@ public final class ClipboardModule: NotchTabProvider, ToastProvider, SettingsSec
             let entry = ClipboardEntry(id: id, kind: .image, plainText: "[Image]", imagePath: fileURL.path)
             try? await store.insert(entry)
             await reloadEntries()
-            toastContinuation?.yield(NotchToast(
-                title: "Image copied (OCR indexing)",
-                subtitle: "\(entries.count) items saved",
-                iconSystemName: "photo.fill",
-                accentColorName: "purple",
-                targetTabID: tabID,
-                duration: 2.6
-            ))
+            if showCopyToast {
+                toastContinuation?.yield(NotchToast(
+                    title: "Image copied (OCR indexing)",
+                    subtitle: "\(entries.count) items saved",
+                    iconSystemName: "photo.fill",
+                    accentColorName: "purple",
+                    targetTabID: tabID,
+                    duration: 2.6
+                ))
+            }
             runOCROnImage(pngData: pngData, entryID: id)
         }
     }
@@ -427,6 +446,21 @@ private struct ClipboardTabView: View {
                 }
                 .buttonStyle(.plain)
                 .help(useListLayout ? "Switch to Carousel Cards" : "Switch to List View")
+
+                Button {
+                    module.showCopyToast.toggle()
+                } label: {
+                    Image(systemName: module.showCopyToast ? "bell.fill" : "bell.slash")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(module.showCopyToast ? accent : .white.opacity(0.45))
+                        .frame(width: 28, height: 28)
+                        .background(
+                            module.showCopyToast ? accent.opacity(0.14) : Color.white.opacity(0.07),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(module.showCopyToast ? "Copy Toast Notifications: On (click to mute)" : "Copy Toast Notifications: Off (click to enable)")
 
                 Spacer()
 
@@ -863,6 +897,11 @@ private struct ClipboardSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             NotchCardHeader("Clipboard History", icon: "doc.on.clipboard", tint: NotchTheme.purple)
+            Toggle("Show \"Copied to clipboard\" Toast on Copy", isOn: $module.showCopyToast)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.system(size: 12))
+                .foregroundStyle(NotchTheme.textPrimary)
             Toggle("Auto-Paste on Click (requires Accessibility)", isOn: $module.autoPasteEnabled)
                 .toggleStyle(.switch)
                 .controlSize(.small)
