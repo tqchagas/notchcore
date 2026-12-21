@@ -114,6 +114,17 @@ public final class ScreenshotShelfModule: NotchTabProvider, ToastProvider {
         capture(.area)
     }
 
+    public func openNativeScreenshotTool() {
+        NotificationCenter.default.post(name: .notchCoreRequestCollapse, object: nil)
+        onRequestCollapse?()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+            let url = URL(fileURLWithPath: "/System/Applications/Utilities/Screenshot.app")
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.openApplication(at: url, configuration: config)
+        }
+    }
+
     public func refreshNow() {
         Task {
             await scanFolderAsync(emitToastForNew: false)
