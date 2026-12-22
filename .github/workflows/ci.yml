@@ -28,7 +28,6 @@ jobs:
             NotchShell \
             AIUsageModule \
             AgentActivityModule \
-            ShellActivityModule \
             ClipboardModule \
             CommandPaletteModule \
             ProcessManagerModule \

@@ -406,7 +406,7 @@ public final class NotchWindowController: NSObject {
                     self.collapse(restorePreviousApp: true)
                     return nil
                 }
-                if event.keyCode == 53 && self.viewModel.selectedTabID != "terminal" {
+                if event.keyCode == 53 {
                     self.collapse(restorePreviousApp: true)
                     return nil
                 }

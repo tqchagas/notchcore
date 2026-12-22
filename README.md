@@ -7,7 +7,7 @@
 [![Platform](https://img.shields.io/badge/macOS-15.0%2B%20Sequoia%20%7C%2026%2B%20Tahoe-000000?style=flat-square&logo=apple)](https://www.apple.com/macos/)
 [![Swift](https://img.shields.io/badge/Swift-6.0%20Strict%20Concurrency-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org/)
 [![UI](https://img.shields.io/badge/UI-100%25%20SwiftUI%20%2B%20AppKit-0A84FF?style=flat-square)](#visual-design--dual-looks)
-[![Architecture](https://img.shields.io/badge/Architecture-17%20SwiftPM%20Modules-30D158?style=flat-square)](#architecture)
+[![Architecture](https://img.shields.io/badge/Architecture-15%20SwiftPM%20Modules-30D158?style=flat-square)](#architecture)
 [![Privacy](https://img.shields.io/badge/Privacy-Local--First%20%7C%20Zero%20Telemetry-BF5AF2?style=flat-square)](#permissions--privacy)
 
 </div>
@@ -28,7 +28,7 @@ NotchCore is designed around hardware-bezel integration, zero clutter near the w
   - **Black:** Pure OLED `#000000` hardware-integrated housing with concave top ears (`NotchShape`), `#18181B` obsidian cards, and subtle specular hairlines.
   - **Liquid Glass:** Live native macOS frosted glass (`NSVisualEffectView` behind-window vibrancy) with a smooth pitch-black top bezel fade so the translucent glass still merges seamlessly into the physical MacBook camera notch.
 - **6 Customizable Accent Presets:** **Mint** (default), **Purple**, **Blue**, **Amber**, **Rose**, and **White** — live-previewable straight from the `🎚` Look switcher in the notch header or Settings.
-- **Floating Detached Bottom Dock Pill:** Navigation lives in a sleek floating capsule right beneath the expanded notch (`Home`, `Agents`, `Tools`, `Clipboard`, `Terminal`, `Kill`, `Captures`), keeping the top bar flanking the physical webcam airy and mathematically locked out of the camera cutout.
+- **Floating Detached Bottom Dock Pill:** Navigation lives in a sleek floating capsule right beneath the expanded notch (`Home`, `Agents`, `Tools`, `Clipboard`, `Kill`, `Captures`), keeping the top bar flanking the physical webcam airy and mathematically locked out of the camera cutout.
 - **Smart Hardware Bezel Protection:**
   - Both collapsed Live Activity wings and expanded headers enforce a strict symmetrical **camera no-fly zone** derived from `NSScreen.auxiliaryTopLeftArea` / `auxiliaryTopRightArea`.
   - Automatically collapses immediately whenever macOS TCC permission dialogs (`Accessibility`, `Camera`, `Automation`, `Screen Recording`) or System Settings activate so system prompts are never obscured behind the notch.
@@ -75,8 +75,6 @@ Monitor every AI coding session and rate-limit window without switching windows 
 - **Captures / Screenshot Shelf (`Captures` Tab):**
   - Watches your macOS screenshot directory automatically + provides 1-tap interactive area capture (`screencapture -i`, auto-collapsing the notch first).
   - Horizontal preview cards with pixel dimensions, drag-and-drop directly into Slack/Figma/Finder, Copy, Reveal in Finder, and **Floating Always-on-Top Pin** windows.
-- **Notch Terminal (`Terminal` Tab):**
-  - Real VT100/xterm login shell in a PTY powered by [`SwiftTerm`](https://github.com/migueldeicaza/SwiftTerm), supporting multiple concurrent tabs and surviving tab switches or notch collapses without terminating running processes.
 - **Camera Mirror (`Mirror` Tab):**
   - Instant local mirrored webcam preview for quick pre-call checks; shuts down the camera session immediately upon leaving the tab.
 
@@ -90,7 +88,6 @@ Monitor every AI coding session and rate-limit window without switching windows 
 - **System Stats:** Live CPU & Memory ring gauges with a rolling gradient area sparkline on Home.
 - **Keyboard Backlight:** Dynamic `CoreBrightness` keyboard illumination control with a compact notch HUD.
 - **Keyboard Cleaning Lock & Clean Screen:** Blocks all keyboard input while wiping your Mac (`⌘⎋` instant unlock) plus optional multi-display blackout mode.
-- **Shell Activity:** Opt-in `~/.zshrc` `preexec`/`precmd` hook turning long-running terminal commands (>3s) into live notch activities with zero prompt latency.
 - **Menu Bar Detach:** Pop any notch tab out into a standalone macOS menu-bar popover at any time.
 
 ---
@@ -101,7 +98,7 @@ Monitor every AI coding session and rate-limit window without switching windows 
 | :--- | :--- |
 | `⌃⌥K` | Toggle **Command Palette** (Quick Math, Quicklinks, Apps, `kill <process>`) |
 | `⌃⌥V` | Toggle **Clipboard History** |
-| `⌘1` – `⌘7` | Jump directly to Dock tabs (`Home`, `Agents`, `Tools`, `Clipboard`, `Terminal`, `Kill`, `Captures`) |
+| `⌘1` – `⌘6` | Jump directly to Dock tabs (`Home`, `Agents`, `Tools`, `Clipboard`, `Kill`, `Captures`) |
 | `⌘W` / `Esc` | Collapse the expanded notch |
 | `⌘⎋` | Instant unlock during **Keyboard Cleaning Lock** |
 | `⌥⇧ + Vol` | Fine-grained volume adjustment on NotchCore Volume HUD |
@@ -116,13 +113,11 @@ NotchCore uses a **Core + Feature Packages** SwiftPM architecture compiled into 
 NotchCore.app (App/NotchCoreApp.swift)
 ├── NotchShell             # NSPanel window controller, NotchShape, Black/Liquid Glass, Floating Dock, Tools Hub
 ├── NotchCoreKit           # Module protocols, LiveActivityCoordinator, LocalIPCBroker, Design System, LaunchAtLogin, Settings
-├── Helpers/notchcore-hook # Lightweight Unix-socket CLI bridge for Antigravity, Claude Code, Codex & zsh hooks
-└── Feature Packages (15 isolated local SwiftPM modules)
+├── Helpers/notchcore-hook # Lightweight Unix-socket CLI bridge for Antigravity, Claude Code & Codex hooks
+└── Feature Packages (13 isolated local SwiftPM modules — zero external dependencies)
     ├── AIUsageModule         (Antigravity agy usage, Codex wham/usage, Claude JSONL)
     ├── AgentActivityModule   (Multi-session Agents hub, hooks installers, Allow/Deny IPC overlays)
-    ├── ShellActivityModule   (Opt-in ~/.zshrc preexec/precmd hook)
-    ├── TerminalModule        (Persistent multi-session SwiftTerm PTY)
-    ├── CommandPaletteModule  (Quick Math, Quicklinks, App Launcher, inline kill mode)
+    ├── CommandPaletteModule  (Quick Math, Quicklinks, App Launcher, Screenshot bar, inline kill mode)
     ├── ProcessManagerModule  (Live CPU/RAM process table & SIGTERM/SIGKILL)
     ├── ClipboardModule       (SQLite FTS5, Smart Actions, Vision OCR, horizontal card carousel)
     ├── ScreenshotShelfModule (Screenshot watcher, screencapture -i, floating pin windows)
@@ -145,7 +140,6 @@ Agent and shell hooks communicate with the running app over a local Unix domain 
   - **Google Antigravity:** `~/.gemini/config/hooks.json`
   - **Claude Code:** `~/.claude/settings.json`
   - **Codex CLI:** `~/.codex/config.toml`
-  - **Zsh Shell Activity:** `~/.zshrc`
 
 ---
 
@@ -219,20 +213,17 @@ cd notchcore
 # 2. Generate the Xcode project from project.yml
 xcodegen generate
 
-# 3. Build NotchCore.app (compiles all 18 SwiftPM packages + embeds notchcore-hook)
+# 3. Build NotchCore.app (compiles all 15 SwiftPM packages + embeds notchcore-hook)
 xcodebuild \
   -project NotchCore.xcodeproj \
   -scheme NotchCore \
   -configuration Debug \
   -derivedDataPath .build-xcode \
-  -skipPackagePluginValidation \
   build
 
 # 4. Launch NotchCore
 open .build-xcode/Build/Products/Debug/NotchCore.app
 ```
-
-> **Note:** `-skipPackagePluginValidation` is required for non-interactive CLI builds because `SwiftTerm` runs a build-info SwiftPM plugin.
 
 ---
 
@@ -246,7 +237,6 @@ for pkg in \
   NotchShell \
   AIUsageModule \
   AgentActivityModule \
-  ShellActivityModule \
   ClipboardModule \
   CommandPaletteModule \
   ProcessManagerModule \

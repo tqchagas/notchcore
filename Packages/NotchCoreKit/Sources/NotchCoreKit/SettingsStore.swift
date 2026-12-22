@@ -134,7 +134,7 @@ public final class SettingsStore {
         }
         self.aiProviderOrder = order
         self.hiddenAIProviders = Set(defaults.stringArray(forKey: Keys.hiddenAIProviders) ?? [])
-        self.hiddenHomeCards = Set(defaults.stringArray(forKey: Keys.hiddenHomeCards) ?? ["keep-awake", "keyboard-cleaning", "shell-activity"])
+        self.hiddenHomeCards = Set(defaults.stringArray(forKey: Keys.hiddenHomeCards) ?? ["keep-awake", "keyboard-cleaning"])
     }
 
     public func isModuleEnabled(_ moduleID: String, defaultValue: Bool) -> Bool {

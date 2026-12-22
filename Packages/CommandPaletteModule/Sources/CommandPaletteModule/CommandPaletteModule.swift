@@ -315,7 +315,7 @@ public final class CommandPaletteModule: NotchTabProvider, ToastProvider, Settin
         let head = parts.first?.lowercased() ?? ""
         let rest = parts.count > 1 ? parts[1] : nil
 
-        // Exact alias match with argument (e.g. "g swift concurrency" or "gh swiftterm")
+        // Exact alias match with argument (e.g. "g swift concurrency" or "gh notchcore")
         if let exact = quicklinks.first(where: { $0.alias.lowercased() == head }) {
             return [(exact, rest)]
         }

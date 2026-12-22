@@ -73,7 +73,7 @@ struct NotchToolsView: View {
                 title: "Captures",
                 icon: "viewfinder",
                 category: .capture,
-                shortcut: "⌘7",
+                shortcut: "⌘6",
                 isActive: false,
                 accent: NotchTheme.blue
             ) {
@@ -109,27 +109,13 @@ struct NotchToolsView: View {
             })
         }
 
-        if enabledTabIDs.contains("terminal") {
-            tiles.append(NotchToolTile(
-                id: "tool-terminal",
-                title: "Terminal",
-                icon: "terminal",
-                category: .dev,
-                shortcut: "⌘5",
-                isActive: false,
-                accent: NotchTheme.cyan
-            ) {
-                onSelectTab("terminal")
-            })
-        }
-
         if enabledTabIDs.contains("processes") {
             tiles.append(NotchToolTile(
                 id: "tool-kill",
                 title: "Kill Process",
                 icon: "xmark.octagon",
                 category: .dev,
-                shortcut: "⌘6",
+                shortcut: "⌘5",
                 isActive: false,
                 accent: NotchTheme.red
             ) {

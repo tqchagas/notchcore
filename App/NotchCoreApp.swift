@@ -12,11 +12,9 @@ import NowPlayingModule
 import PomodoroModule
 import ProcessManagerModule
 import ScreenshotShelfModule
-import ShellActivityModule
 import SwiftUI
 import SystemHUDModule
 import SystemStatsModule
-import TerminalModule
 import UtilitiesModule
 
 @main
@@ -119,10 +117,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let keyboardBacklight = KeyboardBacklightModule()
         let keyboardCleanLock = KeyboardCleaningLockModule()
         self.keyboardCleanLock = keyboardCleanLock
-        let shellActivity = ShellActivityModule(ipcBroker: registry.ipcBroker)
         let systemHUD = SystemHUDModule()
         let processManager = ProcessManagerModule()
-        let terminal = TerminalModule()
         let screenshotShelf = ScreenshotShelfModule()
         screenshotShelf.onRequestCollapse = { [weak controller] in
             controller?.collapse()
@@ -255,9 +251,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 },
                 PaletteAction(id: "act-tab-mirror", title: "Open Camera Mirror", subtitle: "Quick webcam appearance check", iconSystemName: "video.fill") {
                     controller?.expand(tabID: "mirror")
-                },
-                PaletteAction(id: "act-tab-terminal", title: "Open Notch Terminal", subtitle: "Persistent zsh PTY session", iconSystemName: "apple.terminal") {
-                    controller?.expand(tabID: "terminal")
                 }
             ]
         }
@@ -272,10 +265,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registry.register(systemStats)
         registry.register(keyboardBacklight)
         registry.register(keyboardCleanLock)
-        registry.register(shellActivity)
         registry.register(systemHUD)
         registry.register(processManager)
-        registry.register(terminal)
         registry.register(screenshotShelf)
         registry.register(clipboard)
         registry.register(cameraMirror)

@@ -14,10 +14,6 @@ packages:
     path: Packages/AIUsageModule
   AgentActivityModule:
     path: Packages/AgentActivityModule
-  ShellActivityModule:
-    path: Packages/ShellActivityModule
-  TerminalModule:
-    path: Packages/TerminalModule
   NowPlayingModule:
     path: Packages/NowPlayingModule
   ClipboardModule:
@@ -85,8 +81,6 @@ targets:
       - package: NotchShell
       - package: AIUsageModule
       - package: AgentActivityModule
-      - package: ShellActivityModule
-      - package: TerminalModule
       - package: NowPlayingModule
       - package: ClipboardModule
       - package: SystemStatsModule

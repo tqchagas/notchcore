@@ -34,7 +34,7 @@ public final class NotchShellViewModel {
 
     public func availableTabIDs() -> [String] {
         var ids = ["home", "ai", "tools"]
-        let preferredOrder = ["clipboard", "terminal", "processes", "shelf"]
+        let preferredOrder = ["clipboard", "processes", "shelf"]
         let enabledTabIDs = registry.tabs.map(\.tabID)
         for id in preferredOrder where enabledTabIDs.contains(id) {
             ids.append(id)

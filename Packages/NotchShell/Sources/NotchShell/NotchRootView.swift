@@ -109,7 +109,6 @@ public struct NotchRootView: View {
         ]
         let preferredOrder: [(id: String, title: String, icon: String)] = [
             ("clipboard", "Clipboard", "doc.on.clipboard"),
-            ("terminal", "Terminal", "terminal"),
             ("processes", "Kill", "xmark.octagon"),
             ("shelf", "Captures", "photo")
         ]
