@@ -28,7 +28,12 @@ public enum NotchFullscreenDetector {
         "ControlCenter",
         "SystemUIServer",
         "NotificationCenter",
-        "Spotlight"
+        "Spotlight",
+        "Screenshot",
+        "screencaptureui",
+        "System Events",
+        "UniversalControl",
+        "AirPlayUIAgent"
     ]
 
     private static let chromiumBrowsers: Set<String> = [
@@ -192,7 +197,9 @@ public enum NotchFullscreenDetector {
                 continue
             }
 
-            guard w.layer >= 0 && w.layer < 25, w.alpha > 0.01 else { continue }
+            // Only inspect normal application windows (layer == 0). System overlays like macOS Screenshot
+            // (`layer == 24`, full-screen bounds) must never trigger full-screen video detection.
+            guard w.layer == 0, w.alpha > 0.01 else { continue }
 
             // Rule 1: True full-bleed immersive fullscreen covering 100% of the display including the top notch/menu bar
             // (games, borderless video players, Keynote presentations, full-bleed HTML5 fullscreen).

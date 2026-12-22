@@ -357,10 +357,17 @@ struct AgentActivityModuleTests {
         #expect(rootNotifyLines.count == 1)
         #expect(installed.contains("\"--chain-arg\", \"/Users/dev/.codex/SkyComputerUseClient\", \"--chain-arg\", \"turn-ended\""))
 
-        // Uninstall restores the exact original notify line
+        // Uninstall restores the exact original notify line and cleans hooks.json
+        let hooksURL = HookConfigInstaller.codexHooksURL(forConfigURL: configURL)
+        #expect(HookConfigInstaller.isCodexHooksJSONInstalled(hooksURL: hooksURL))
+        let hooksJSON = try String(contentsOf: hooksURL, encoding: .utf8)
+        #expect(hooksJSON.contains("PermissionRequest"))
+        #expect(hooksJSON.contains("codex --event PermissionRequest"))
+
         try HookConfigInstaller.uninstallCodexHooks(configURL: configURL)
         let restored = try String(contentsOf: configURL, encoding: .utf8)
         #expect(!HookConfigInstaller.isCodexInstalled(configURL: configURL))
+        #expect(!HookConfigInstaller.isCodexHooksJSONInstalled(hooksURL: hooksURL))
         #expect(restored.contains(originalNotify))
         #expect(restored.contains("[projects.\"/tmp\"]"))
     }

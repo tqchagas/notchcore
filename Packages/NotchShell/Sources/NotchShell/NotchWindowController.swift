@@ -188,6 +188,8 @@ public final class NotchWindowController: NSObject {
             }
         } else if viewModel.presentation == .expanded && activateApp {
             panel.makeKeyAndOrderFront(nil)
+        } else if viewModel.registry.liveActivities.activeOverlay != nil {
+            panel.orderFrontRegardless()
         }
     }
 

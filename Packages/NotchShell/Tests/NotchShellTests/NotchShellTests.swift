@@ -195,5 +195,22 @@ struct NotchShellTests {
             globalMenuBarAutoHide: false,
             ownPID: ownPID
         ))
+
+        // 7. System overlay like macOS Screenshot at layer=24 covering full display must NEVER hide the notch!
+        let chromeWithScreenshotDaemonOverlay = [
+            OnScreenWindowSnapshot(ownerName: "Google Chrome", ownerPID: 200, layer: 26, alpha: 0.0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 155)),
+            OnScreenWindowSnapshot(ownerName: "Window Server", ownerPID: 1, layer: 24, bounds: CGRect(x: 0, y: 0, width: 1470, height: 33)),
+            OnScreenWindowSnapshot(ownerName: "Screenshot", ownerPID: 512, layer: 24, alpha: 1.0, bounds: CGRect(x: 0, y: 0, width: 1470, height: 956)),
+            OnScreenWindowSnapshot(ownerName: "Google Chrome", ownerPID: 200, layer: 0, bounds: CGRect(x: 0, y: 33, width: 1470, height: 41)),
+            OnScreenWindowSnapshot(ownerName: "Google Chrome", ownerPID: 200, layer: 0, bounds: CGRect(x: 0, y: 74, width: 1470, height: 81)),
+            OnScreenWindowSnapshot(ownerName: "Google Chrome", ownerPID: 200, layer: 0, bounds: CGRect(x: 0, y: 155, width: 1470, height: 801))
+        ]
+        #expect(!NotchFullscreenDetector.evaluate(
+            windows: chromeWithScreenshotDaemonOverlay,
+            targetScreenFrame: screen,
+            topBarHeight: 33,
+            globalMenuBarAutoHide: false,
+            ownPID: ownPID
+        ))
     }
 }

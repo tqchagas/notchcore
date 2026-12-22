@@ -91,10 +91,30 @@ public enum HookConfigInstaller {
     }
 
     public static func isCodexInstalled(configURL: URL) -> Bool {
+        let hooksURL = codexHooksURL(forConfigURL: configURL)
+        if isCodexHooksJSONInstalled(hooksURL: hooksURL) {
+            return true
+        }
         guard let content = try? String(contentsOf: configURL, encoding: .utf8) else {
             return false
         }
         return content.contains(codexStartMarker)
+    }
+
+    public static func codexHooksURL(forConfigURL configURL: URL) -> URL {
+        configURL.deletingLastPathComponent().appendingPathComponent("hooks.json")
+    }
+
+    public static func isCodexHooksJSONInstalled(hooksURL: URL) -> Bool {
+        guard let data = try? Data(contentsOf: hooksURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let hooks = json["hooks"] as? [String: Any] else {
+            return false
+        }
+        return claudeEvents.contains { event in
+            guard let list = hooks[event] as? [[String: Any]] else { return false }
+            return containsNotchCoreHook(in: list)
+        }
     }
 
     public static func installCodexHooks(configURL: URL, hookBinaryPath: String) throws {
@@ -138,20 +158,100 @@ public enum HookConfigInstaller {
         // Insert at TOML root scope (before the first [table] section) so Codex parses `notify` at top level.
         let updated = insertCodexBlockAtRoot(block, into: content)
         try updated.write(to: configURL, atomically: true, encoding: .utf8)
+
+        // Also install full lifecycle & approval hooks in ~/.codex/hooks.json (Codex CLI hooks framework).
+        let hooksURL = codexHooksURL(forConfigURL: configURL)
+        try installCodexHooksJSON(hooksURL: hooksURL, hookBinaryPath: hookBinaryPath)
+    }
+
+    public static func installCodexHooksJSON(hooksURL: URL, hookBinaryPath: String) throws {
+        try FileManager.default.createDirectory(at: hooksURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        var root: [String: Any] = [:]
+        if FileManager.default.fileExists(atPath: hooksURL.path) {
+            try createBackupIfNeeded(for: hooksURL)
+            let data = try Data(contentsOf: hooksURL)
+            if let existing = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                root = existing
+            }
+        }
+
+        var hooks = (root["hooks"] as? [String: Any]) ?? [:]
+        let toolScopedEvents: Set<String> = ["PreToolUse", "PostToolUse", "PermissionRequest"]
+        for event in claudeEvents {
+            var entries = Self.removingNotchCoreHooks(from: (hooks[event] as? [[String: Any]]) ?? [])
+            var hookCmd: [String: Any] = [
+                "type": "command",
+                "command": "\(quoted(hookBinaryPath)) codex --event \(event)"
+            ]
+            if event == "PermissionRequest" {
+                hookCmd["timeout"] = 120
+            } else {
+                hookCmd["timeout"] = 10
+            }
+            var entry: [String: Any] = [
+                "hooks": [hookCmd]
+            ]
+            if toolScopedEvents.contains(event) {
+                entry["matcher"] = ".*"
+            }
+            entries.append(entry)
+            hooks[event] = entries
+        }
+
+        root["hooks"] = hooks
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        try out.write(to: hooksURL, options: .atomic)
     }
 
     public static func uninstallCodexHooks(configURL: URL) throws {
-        guard FileManager.default.fileExists(atPath: configURL.path) else { return }
-        let content = try String(contentsOf: configURL, encoding: .utf8)
-        let savedOriginal = extractSavedOriginalCodexNotify(from: content)
-        var updated = removeCodexBlock(from: content)
-        if let savedOriginal, !savedOriginal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            // Only restore if no root notify already exists.
-            if extractAndRemoveRootCodexNotify(from: updated).removedNotifyBlock == nil {
-                updated = insertCodexBlockAtRoot(savedOriginal, into: updated)
+        if FileManager.default.fileExists(atPath: configURL.path) {
+            let content = try String(contentsOf: configURL, encoding: .utf8)
+            let savedOriginal = extractSavedOriginalCodexNotify(from: content)
+            var updated = removeCodexBlock(from: content)
+            if let savedOriginal, !savedOriginal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // Only restore if no root notify already exists.
+                if extractAndRemoveRootCodexNotify(from: updated).removedNotifyBlock == nil {
+                    updated = insertCodexBlockAtRoot(savedOriginal, into: updated)
+                }
+            }
+            try updated.write(to: configURL, atomically: true, encoding: .utf8)
+        }
+
+        let hooksURL = codexHooksURL(forConfigURL: configURL)
+        try uninstallCodexHooksJSON(hooksURL: hooksURL)
+    }
+
+    public static func uninstallCodexHooksJSON(hooksURL: URL) throws {
+        guard FileManager.default.fileExists(atPath: hooksURL.path) else { return }
+        let data = try Data(contentsOf: hooksURL)
+        guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var hooks = root["hooks"] as? [String: Any] else {
+            return
+        }
+
+        for (event, rawValue) in hooks {
+            guard let existingEntries = rawValue as? [[String: Any]] else { continue }
+            let entries = Self.removingNotchCoreHooks(from: existingEntries)
+            if entries.isEmpty {
+                hooks.removeValue(forKey: event)
+            } else {
+                hooks[event] = entries
             }
         }
-        try updated.write(to: configURL, atomically: true, encoding: .utf8)
+
+        if hooks.isEmpty {
+            root.removeValue(forKey: "hooks")
+        } else {
+            root["hooks"] = hooks
+        }
+
+        if root.isEmpty {
+            try? FileManager.default.removeItem(at: hooksURL)
+        } else {
+            let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            try out.write(to: hooksURL, options: .atomic)
+        }
     }
 
     // MARK: - Antigravity (~/.gemini/config/hooks.json)
@@ -271,11 +371,16 @@ public enum HookConfigInstaller {
             }
         }
 
-        if isCodexInstalled(configURL: codexURL),
-           let content = try? String(contentsOf: codexURL, encoding: .utf8),
-           (!content.contains(expectedToml) || hasDuplicateRootCodexNotify(in: content)) {
-            if (try? installCodexHooks(configURL: codexURL, hookBinaryPath: hookBinaryPath)) != nil {
-                updated.append("codex")
+        if isCodexInstalled(configURL: codexURL) {
+            let tomlContent = (try? String(contentsOf: codexURL, encoding: .utf8)) ?? ""
+            let hooksURL = codexHooksURL(forConfigURL: codexURL)
+            let hooksContent = (try? String(contentsOf: hooksURL, encoding: .utf8)) ?? ""
+            let needsTomlSync = !tomlContent.contains(expectedToml) || hasDuplicateRootCodexNotify(in: tomlContent)
+            let needsHooksSync = !isCodexHooksJSONInstalled(hooksURL: hooksURL) || !hooksContent.contains(expectedQuoted)
+            if needsTomlSync || needsHooksSync {
+                if (try? installCodexHooks(configURL: codexURL, hookBinaryPath: hookBinaryPath)) != nil {
+                    updated.append("codex")
+                }
             }
         }
 

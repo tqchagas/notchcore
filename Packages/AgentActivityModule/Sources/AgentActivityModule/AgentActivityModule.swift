@@ -257,6 +257,7 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     @ObservationIgnored private var activeRunStartedAt: Date?
     @ObservationIgnored private var lastActivityHeartbeat: Date?
     @ObservationIgnored private var activeStalenessTimeoutSeconds: TimeInterval = 35
+    @ObservationIgnored private var lastTurnFinishedToastAt: [String: Date] = [:]
 
     @ObservationIgnored private var activitiesContinuation: AsyncStream<[LiveActivityItem]>.Continuation?
     @ObservationIgnored public let activitiesStream: AsyncStream<[LiveActivityItem]>
@@ -580,14 +581,20 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
             if !sessions.contains(where: { $0.id != conversationID && $0.status == .running }) {
                 clearActiveActivity()
             }
-            toastContinuation?.yield(NotchToast(
-                title: "\(Self.providerLabel(env.source)) · \(projectName)",
-                subtitle: isError ? "Stopped with error — check session" : "Turn finished — waiting for your input",
-                iconSystemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill",
-                accentColorName: isError ? "orange" : "green",
-                targetTabID: "ai",
-                duration: 4.0
-            ))
+            let dedupKey = "\(env.source)::\(projectName)"
+            let now = Date()
+            let shouldToast = lastTurnFinishedToastAt[dedupKey].map { now.timeIntervalSince($0) > 2.5 } ?? true
+            if shouldToast {
+                lastTurnFinishedToastAt[dedupKey] = now
+                toastContinuation?.yield(NotchToast(
+                    title: "\(Self.providerLabel(env.source)) · \(projectName)",
+                    subtitle: isError ? "Stopped with error — check session" : "Turn finished — waiting for your input",
+                    iconSystemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill",
+                    accentColorName: isError ? "orange" : "green",
+                    targetTabID: "ai",
+                    duration: 4.0
+                ))
+            }
         default:
             break
         }
@@ -1065,10 +1072,16 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         // Claude / Codex snake_case `tool_input`
         if let input = json["tool_input"] as? [String: Any] {
             if let cmd = input["command"] as? String { return cmd }
+            if let cmd = input["cmd"] as? String { return cmd }
             if let path = input["file_path"] as? String { return URL(fileURLWithPath: path).lastPathComponent }
+            if let path = input["path"] as? String { return URL(fileURLWithPath: path).lastPathComponent }
             if let q = input["question"] as? String { return q }
         }
-        return (json["lastUserInput"] as? String) ?? (json["message"] as? String)
+        return (json["command"] as? String)
+            ?? (json["reason"] as? String)
+            ?? (json["lastUserInput"] as? String)
+            ?? (json["last-assistant-message"] as? String)
+            ?? (json["message"] as? String)
     }
 
     private nonisolated static func computeLatestTurnCost(transcriptPath: String, catalog: ModelPricingCatalog) -> Double {
@@ -1569,9 +1582,14 @@ private struct AgentSettingsSectionView: View {
             }
 
             HStack {
-                Text("Codex CLI (~/.codex/config.toml)")
-                    .font(.system(size: 12))
-                    .foregroundStyle(NotchTheme.textPrimary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Codex CLI (~/.codex/hooks.json & config.toml)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(NotchTheme.textPrimary)
+                    Text("Live steps & Allow/Deny approvals (approve once via /hooks in Codex)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(NotchTheme.textSecondary)
+                }
                 Spacer()
                 Button(codexInstalled ? "Uninstall" : "Install") {
                     do {

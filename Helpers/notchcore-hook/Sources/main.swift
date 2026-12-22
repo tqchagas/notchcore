@@ -233,7 +233,7 @@ struct NotchCoreHookCLI {
     }
 
     private static func isBlockingEvent(source: String, event: String) -> Bool {
-        if source == "claude" && (event == "PermissionRequest" || event == "AskUserQuestion") {
+        if (source == "claude" || source == "codex") && (event == "PermissionRequest" || event == "AskUserQuestion") {
             return true
         }
         if source == "antigravity" && event == "PreToolUse" {
