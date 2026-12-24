@@ -374,8 +374,15 @@ private struct AIUsageHomeCardView: View {
                     let activeBuckets = snap.extraBuckets.filter { !$0.isDisabled }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        // Provider name + plan badge
+                        // Provider name + brand icon + plan badge
                         HStack(spacing: 5) {
+                            if let brand = AIProviderBrand.from(source: snap.id) {
+                                AIProviderBrandIcon(
+                                    brand: brand,
+                                    size: 12,
+                                    color: brand == .antigravity ? nil : (brand == .codex ? .white : brand.brandColor)
+                                )
+                            }
                             Text(snap.displayName)
                                 .font(.system(size: 11.5, weight: .bold))
                                 .foregroundStyle(.white)
@@ -547,11 +554,21 @@ private struct AIUsageSectionView: View {
         return VStack(alignment: .leading, spacing: 10) {
             // Provider header
             HStack(spacing: 7) {
-                Image(systemName: snap.iconSystemName)
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(primaryTint)
-                    .frame(width: 24, height: 24)
-                    .background(primaryTint.opacity(0.16), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                Group {
+                    if let brand = AIProviderBrand.from(source: snap.id) {
+                        AIProviderBrandIcon(
+                            brand: brand,
+                            size: 14,
+                            color: brand == .antigravity ? nil : (brand == .codex ? .white : brand.brandColor)
+                        )
+                    } else {
+                        Image(systemName: snap.iconSystemName)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(primaryTint)
+                    }
+                }
+                .frame(width: 24, height: 24)
+                .background((AIProviderBrand.from(source: snap.id)?.brandColor ?? primaryTint).opacity(0.18), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
 
                 Text(snap.displayName)
                     .font(.system(size: 13.5, weight: .bold))

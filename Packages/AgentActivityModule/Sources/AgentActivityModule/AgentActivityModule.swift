@@ -267,7 +267,8 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     public var selectedSessionID: String?
     public private(set) var recentEntries: [AgentTurnEntry] = []
     public private(set) var activeTool: String?
-    public private(set) var activeToolIcon: String = "sparkle"
+    public private(set) var activeToolIcon: String = "brand:antigravity"
+    public private(set) var activeSource: String = "antigravity"
     public private(set) var activeSourceName: String = "Antigravity"
     public private(set) var activeElapsedSeconds: Int = 0
     public private(set) var latestTurnCostUSD: Double = 0
@@ -1084,9 +1085,10 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
             activeRunStartedAt = now
             activeElapsedSeconds = 0
         }
+        activeSource = source
         activeSourceName = Self.providerLabel(source)
         activeTool = title
-        activeToolIcon = icon
+        activeToolIcon = Self.providerIcon(source)
         lastActivityHeartbeat = now
         activeStalenessTimeoutSeconds = stalenessTimeout
         ensureActiveTickerRunning()
@@ -1173,9 +1175,9 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
             items.append(LiveActivityItem(
                 id: "agent-approval-\(approval.id)",
                 moduleID: id,
-                title: "\(Self.providerLabel(approval.source)) · \(friendly.shortTool)",
+                title: "\(Self.shortBrandName(approval.source)) · \(friendly.shortTool)",
                 subtitle: "Allow?",
-                iconSystemName: "exclamationmark.shield.fill",
+                iconSystemName: Self.providerIcon(approval.source),
                 accentColorName: "orange",
                 priority: .criticalApproval,
                 isAnimated: true
@@ -1186,7 +1188,7 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                 moduleID: id,
                 title: Self.collapsedActivityTitle(source: alert.source, projectName: alert.projectName),
                 subtitle: "Approve",
-                iconSystemName: "exclamationmark.shield.fill",
+                iconSystemName: Self.providerIcon(alert.source),
                 accentColorName: "orange",
                 priority: .criticalApproval,
                 isAnimated: true,
@@ -1199,8 +1201,8 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                 moduleID: id,
                 title: tool,
                 subtitle: elapsedStr,
-                iconSystemName: activeToolIcon,
-                accentColorName: "purple",
+                iconSystemName: Self.providerIcon(activeSource),
+                accentColorName: Self.providerAccentName(activeSource),
                 priority: .activeAgent,
                 isAnimated: true
             ))
@@ -1230,25 +1232,60 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
 
     public func makePeekView(for activityID: String) -> AnyView? {
         if let alert = externalApprovalAlert, alert.expiresAt > Date() {
+            let brand = AIProviderBrand.from(source: alert.source)
             return AnyView(
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.shield.fill")
-                        .foregroundStyle(NotchTheme.amber)
-                    Text("\(Self.providerLabel(alert.source)) needs approval: \(alert.summary)")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
+                HStack(spacing: 10) {
+                    ZStack {
+                        Circle()
+                            .fill((brand?.brandColor ?? NotchTheme.amber).opacity(0.22))
+                        if let brand {
+                            AIProviderBrandIcon(brand: brand, size: 15, color: brand == .antigravity ? nil : (brand == .codex ? .white : brand.brandColor))
+                        } else {
+                            Image(systemName: "exclamationmark.shield.fill")
+                                .foregroundStyle(NotchTheme.amber)
+                        }
+                    }
+                    .frame(width: 28, height: 28)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(Self.shortBrandName(alert.source)) needs approval")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(alert.summary)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(NotchTheme.amber)
+                            .lineLimit(1)
+                    }
                     Spacer()
                 }
             )
         }
+        let brand = AIProviderBrand.from(source: activeSource)
         return AnyView(
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles")
-                    .foregroundStyle(NotchTheme.purple)
-                Text(activeTool ?? "Agent active")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.white)
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill((brand?.brandColor ?? NotchTheme.purple).opacity(0.22))
+                    if let brand {
+                        AIProviderBrandIcon(brand: brand, size: 15, color: brand == .antigravity ? nil : (brand == .codex ? .white : brand.brandColor))
+                    } else {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(NotchTheme.purple)
+                    }
+                }
+                .frame(width: 28, height: 28)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(activeTool ?? "Agent active")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text("\(Self.shortBrandName(activeSource)) · \(Self.formatElapsed(activeElapsedSeconds))")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .lineLimit(1)
+                }
                 Spacer()
                 if latestTurnCostUSD > 0 {
                     Text(String(format: "$%.4f", latestTurnCostUSD))
@@ -1316,12 +1353,10 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     }
 
     public static func providerIcon(_ source: String) -> String {
-        switch source.lowercased() {
-        case "antigravity": return "sparkle"
-        case "claude": return "sparkles"
-        case "codex": return "terminal.fill"
-        default: return "cpu"
+        if let brand = AIProviderBrand.from(source: source) {
+            return brand.iconToken
         }
+        return "cpu"
     }
 
     private static func parseRawJSON(_ raw: String?) -> [String: Any]? {
@@ -1411,12 +1446,16 @@ private struct AgentApprovalOverlayView: View {
                 // Rounded-square provider badge with bottom-right amber hand sub-badge
                 ZStack(alignment: .bottomTrailing) {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(brandColor.opacity(0.88))
+                        .fill(brandColor.opacity(0.90))
                         .frame(width: 38, height: 38)
                         .overlay {
-                            Image(systemName: AgentActivityModule.providerIcon(approval.source))
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(.white)
+                            if let brand = AIProviderBrand.from(source: approval.source) {
+                                AIProviderBrandIcon(brand: brand, size: 20, color: .white)
+                            } else {
+                                Image(systemName: AgentActivityModule.providerIcon(approval.source))
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
                         }
                     Circle()
                         .fill(Color.black)

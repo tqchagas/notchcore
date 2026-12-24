@@ -165,11 +165,17 @@ struct AgentProgressWorkspaceView: View {
             VStack(alignment: .leading, spacing: 12) {
                 // Provider + Task title row: "✦ Claude • Battery live activity"
                 HStack(spacing: 8) {
-                    Image(systemName: AgentActivityModule.providerIcon(session.source))
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(accent)
-                        .frame(width: 22, height: 22)
-                        .background(accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    Group {
+                        if let brand = AIProviderBrand.from(source: session.source) {
+                            AIProviderBrandIcon(brand: brand, size: 14, color: brand == .antigravity ? nil : accent)
+                        } else {
+                            Image(systemName: AgentActivityModule.providerIcon(session.source))
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(accent)
+                        }
+                    }
+                    .frame(width: 22, height: 22)
+                    .background(accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
 
                     Text(AgentActivityModule.shortBrandName(session.source))
                         .font(.system(size: 14.5, weight: .bold))
@@ -320,11 +326,17 @@ struct AgentProgressWorkspaceView: View {
                                 module.markSessionRead(session.id)
                             } label: {
                                 HStack(spacing: 9) {
-                                    Image(systemName: AgentActivityModule.providerIcon(session.source))
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(brandColor(for: session.source))
-                                        .frame(width: 24, height: 24)
-                                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    Group {
+                                        if let brand = AIProviderBrand.from(source: session.source) {
+                                            AIProviderBrandIcon(brand: brand, size: 13, color: brand == .antigravity ? nil : brandColor(for: session.source))
+                                        } else {
+                                            Image(systemName: AgentActivityModule.providerIcon(session.source))
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(brandColor(for: session.source))
+                                        }
+                                    }
+                                    .frame(width: 24, height: 24)
+                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
 
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(session.projectName)

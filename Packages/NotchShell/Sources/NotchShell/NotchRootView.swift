@@ -465,6 +465,8 @@ public struct NotchRootView: View {
                         .scaledToFill()
                         .frame(width: diameter - 10, height: diameter - 10)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                } else if let brand = AIProviderBrand.fromIconName(item.iconSystemName) {
+                    AIProviderBrandIcon(brand: brand, size: 15, color: brand == .antigravity ? nil : brand.brandColor)
                 } else {
                     Image(systemName: item.iconSystemName)
                         .font(.system(size: 12, weight: .semibold))
@@ -512,6 +514,17 @@ public struct NotchRootView: View {
                                 .overlay {
                                     Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
                                 }
+                        } else if let brand = AIProviderBrand.fromIconName(primary.iconSystemName) {
+                            ZStack {
+                                Circle()
+                                    .fill(brand.brandColor.opacity(0.22))
+                                AIProviderBrandIcon(
+                                    brand: brand,
+                                    size: 12,
+                                    color: brand == .antigravity ? nil : (brand == .codex ? .white : brand.brandColor)
+                                )
+                            }
+                            .frame(width: 20, height: 20)
                         } else {
                             Image(systemName: primary.iconSystemName)
                                 .font(.system(size: 10, weight: .semibold))
@@ -567,8 +580,11 @@ public struct NotchRootView: View {
                 AudioEqualizerBars(color: NotchTheme.green)
                     .layoutPriority(1)
             } else if primary.priority == .activeAgent && primary.isAnimated {
-                AgentActivityBadge(elapsed: primary.subtitle)
-                    .layoutPriority(1)
+                AgentActivityBadge(
+                    elapsed: primary.subtitle,
+                    brand: AIProviderBrand.fromIconName(primary.iconSystemName)
+                )
+                .layoutPriority(1)
             } else if let subtitle = primary.subtitle {
                 Text(subtitle)
                     .font(.system(size: primary.compactTitleHidden ? 12 : 10.5, weight: .semibold, design: .monospaced))
@@ -596,6 +612,12 @@ public struct NotchRootView: View {
                             .scaledToFill()
                             .frame(width: 18, height: 18)
                             .clipShape(Circle())
+                    } else if let brand = AIProviderBrand.fromIconName(primary.iconSystemName) {
+                        AIProviderBrandIcon(
+                            brand: brand,
+                            size: 13,
+                            color: brand == .antigravity ? nil : (brand == .codex ? .white : brand.brandColor)
+                        )
                     } else {
                         Image(systemName: primary.iconSystemName)
                             .font(.system(size: 11, weight: .semibold))
@@ -1261,14 +1283,20 @@ private struct NotchToastBannerView: View {
                         .foregroundStyle(.white.opacity(0.94))
                         .frame(width: 38, height: 38)
                 } else if isFinishedAgentBanner {
+                    let brand = AIProviderBrand.fromIconName(toast.iconSystemName)
+                    let badgeFill = brand?.brandColor ?? accentColor
                     ZStack(alignment: .bottomTrailing) {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(accentColor.opacity(0.88))
+                            .fill(badgeFill.opacity(0.90))
                             .frame(width: 36, height: 36)
                             .overlay {
-                                Image(systemName: toast.iconSystemName)
-                                    .font(.system(size: 16, weight: .bold))
-                                    .foregroundStyle(.white)
+                                if let brand {
+                                    AIProviderBrandIcon(brand: brand, size: 19, color: .white)
+                                } else {
+                                    Image(systemName: toast.iconSystemName)
+                                        .font(.system(size: 16, weight: .bold))
+                                        .foregroundStyle(.white)
+                                }
                             }
                         Circle()
                             .fill(NotchTheme.green)
@@ -1290,9 +1318,13 @@ private struct NotchToastBannerView: View {
                             .fill(accentColor.opacity(0.22))
                         Circle()
                             .strokeBorder(accentColor.opacity(0.35), lineWidth: 0.75)
-                        Image(systemName: toast.iconSystemName)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(accentColor)
+                        if let brand = AIProviderBrand.fromIconName(toast.iconSystemName) {
+                            AIProviderBrandIcon(brand: brand, size: 16, color: brand == .antigravity ? nil : .white)
+                        } else {
+                            Image(systemName: toast.iconSystemName)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(accentColor)
+                        }
                     }
                     .frame(width: 36, height: 36)
                 }
@@ -1352,11 +1384,19 @@ private struct NotchToastBannerView: View {
 
 private struct AgentActivityBadge: View {
     let elapsed: String?
+    var brand: AIProviderBrand? = nil
+
+    private var primaryColor: Color {
+        brand?.brandColor ?? NotchTheme.purple
+    }
+
+    private var secondaryColor: Color {
+        brand?.secondaryWaveColor ?? NotchTheme.mint
+    }
 
     var body: some View {
         HStack(spacing: 5) {
-            AgentWaveBars(color: NotchTheme.purple, secondary: NotchTheme.mint)
-                .frame(width: 11, height: 11)
+            AgentWaveBars(color: primaryColor, secondary: secondaryColor)
             if let elapsed, !elapsed.isEmpty {
                 Text(elapsed)
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -1365,11 +1405,11 @@ private struct AgentActivityBadge: View {
                     .lineLimit(1)
             }
         }
-        .padding(.horizontal, 6.5)
+        .padding(.horizontal, 7)
         .padding(.vertical, 2.5)
-        .background(NotchTheme.purple.opacity(0.22), in: Capsule())
+        .background(primaryColor.opacity(0.22), in: Capsule())
         .overlay {
-            Capsule().strokeBorder(NotchTheme.purple.opacity(0.42), lineWidth: 0.5)
+            Capsule().strokeBorder(primaryColor.opacity(0.45), lineWidth: 0.5)
         }
         .fixedSize()
     }
@@ -1378,47 +1418,42 @@ private struct AgentActivityBadge: View {
 private struct AgentWaveBars: View {
     let color: Color
     let secondary: Color
-    @State private var animate = false
 
     var body: some View {
-        HStack(alignment: .center, spacing: 2) {
-            ForEach(0..<3, id: \.self) { idx in
-                Capsule()
-                    .fill(idx == 1 ? secondary : color)
-                    .frame(
-                        width: 2.2,
-                        height: animate ? [10.0, 5.0, 9.0][idx] : [4.0, 10.5, 4.5][idx]
-                    )
-                    .animation(
-                        .easeInOut(duration: 0.48 + Double(idx) * 0.12)
-                            .repeatForever(autoreverses: true),
-                        value: animate
-                    )
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .center, spacing: 2) {
+                ForEach(0..<3, id: \.self) { idx in
+                    let phase = t * (4.6 + Double(idx) * 0.9) + Double(idx) * 1.4
+                    let h = 4.0 + 6.5 * (0.5 + 0.5 * sin(phase))
+                    Capsule()
+                        .fill(idx == 1 ? secondary : color)
+                        .frame(width: 2.2, height: h)
+                }
             }
+            .frame(width: 11, height: 11)
         }
-        .frame(width: 11, height: 11)
-        .onAppear { animate = true }
+        .transaction { $0.animation = nil }
     }
 }
 
 private struct AudioEqualizerBars: View {
     let color: Color
-    @State private var animate = false
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(0..<3, id: \.self) { idx in
-                Capsule()
-                    .fill(color)
-                    .frame(width: 2.2, height: animate ? [12, 7, 14][idx] : [5, 13, 6][idx])
-                    .animation(
-                        .easeInOut(duration: 0.42 + Double(idx) * 0.12)
-                            .repeatForever(autoreverses: true),
-                        value: animate
-                    )
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 2) {
+                ForEach(0..<3, id: \.self) { idx in
+                    let phase = t * (4.8 + Double(idx) * 1.1) + Double(idx) * 1.5
+                    let h = 4.5 + 8.5 * (0.5 + 0.5 * sin(phase))
+                    Capsule()
+                        .fill(color)
+                        .frame(width: 2.2, height: h)
+                }
             }
+            .frame(width: 11, height: 14)
         }
-        .frame(height: 14)
-        .onAppear { animate = true }
+        .transaction { $0.animation = nil }
     }
 }
