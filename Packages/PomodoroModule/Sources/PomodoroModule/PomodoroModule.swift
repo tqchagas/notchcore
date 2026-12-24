@@ -206,7 +206,8 @@ public final class PomodoroModule: LiveActivityProvider, PeekContentProvider, To
                 iconSystemName: "timer",
                 accentColorName: "orange",
                 priority: .runningShell,
-                isAnimated: isRunning
+                isAnimated: isRunning,
+                compactTitleHidden: true
             )
         ])
     }

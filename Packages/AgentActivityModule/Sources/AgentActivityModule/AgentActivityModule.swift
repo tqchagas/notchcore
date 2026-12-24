@@ -131,6 +131,7 @@ public enum AntigravityApprovalPolicy: String, CaseIterable, Identifiable, Senda
     public func requiresApproval(toolName: String, detail: String = "") -> Bool {
         let lower = toolName.lowercased()
         let isShell = lower == "run_command" || lower == "bash" || lower == "shell"
+            || lower == "exec_command" || lower == "shell_command" || lower == "local_shell"
         let isWrite = lower == "write_file" || lower == "write_to_file" || lower == "edit_file"
             || lower == "replace_file_content" || lower == "multi_replace_file_content" || lower == "apply_patch"
         switch self {
@@ -150,6 +151,44 @@ public enum AntigravityApprovalPolicy: String, CaseIterable, Identifiable, Senda
             return isShell
         case .writesAndCommands:
             return isShell || isWrite
+        }
+    }
+}
+
+public enum CodexApprovalPolicy: String, CaseIterable, Identifiable, Sendable {
+    case monitorOnly
+    case riskyOnly
+    case allEscalations
+
+    public var id: String { rawValue }
+    public var label: String {
+        switch self {
+        case .monitorOnly: return "Notify Only"
+        case .riskyOnly: return "Risky Only"
+        case .allEscalations: return "All Escalations"
+        }
+    }
+
+    public func requiresApproval(
+        toolName: String,
+        detail: String = "",
+        permissionMode: String? = nil,
+        autoReviewEnabled: Bool = false
+    ) -> Bool {
+        if autoReviewEnabled {
+            return false
+        }
+        if let mode = permissionMode?.lowercased(),
+           mode == "dontask" || mode == "bypasspermissions" {
+            return false
+        }
+        switch self {
+        case .monitorOnly:
+            return false
+        case .riskyOnly:
+            return AntigravityApprovalPolicy.riskyCommands.requiresApproval(toolName: toolName, detail: detail)
+        case .allEscalations:
+            return true
         }
     }
 }
@@ -188,6 +227,7 @@ public struct PendingAgentApproval: Identifiable, Equatable, Sendable {
     public let event: String
     public let toolName: String
     public let detail: String
+    public let justification: String?
     public let isQuestion: Bool
 
     public init(
@@ -196,6 +236,7 @@ public struct PendingAgentApproval: Identifiable, Equatable, Sendable {
         event: String,
         toolName: String,
         detail: String,
+        justification: String? = nil,
         isQuestion: Bool
     ) {
         self.id = id
@@ -203,13 +244,14 @@ public struct PendingAgentApproval: Identifiable, Equatable, Sendable {
         self.event = event
         self.toolName = toolName
         self.detail = detail
+        self.justification = justification
         self.isQuestion = isQuestion
     }
 }
 
 @MainActor
 @Observable
-public final class AgentActivityModule: LiveActivityProvider, PeekContentProvider, InteractiveOverlayProvider, ToastProvider, HomeCardProvider, NotchTabSectionProvider, SettingsSectionProvider, TabAttentionProvider {
+public final class AgentActivityModule: LiveActivityProvider, PeekContentProvider, InteractiveOverlayProvider, ToastProvider, NotchTabSectionProvider, SettingsSectionProvider, TabAttentionProvider {
     public let id = "agent-activity"
     public let displayName = "Agent Activity"
     public let iconSystemName = "cpu"
@@ -217,8 +259,6 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     public private(set) var state: ModuleState = .stopped
     public let isEnabledByDefault = true
 
-    public let defaultCardOrder = 5
-    public let cardSize: HomeCardSize = .wide
     public let targetTab: SharedTabHost = .ai
     public let defaultSectionOrder = 5
     public let settingsOrder = 20
@@ -235,10 +275,17 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     public var pendingApproval: PendingAgentApproval? { pendingApprovals.first }
 
     private static let agyApprovalPolicyKey = "notchcore.agents.agyApprovalPolicyV2"
+    private static let codexApprovalPolicyKey = "notchcore.agents.codexApprovalPolicyV1"
 
     public var antigravityApprovalPolicy: AntigravityApprovalPolicy = .monitorOnly {
         didSet {
             userDefaults.set(antigravityApprovalPolicy.rawValue, forKey: Self.agyApprovalPolicyKey)
+        }
+    }
+
+    public var codexApprovalPolicy: CodexApprovalPolicy = .monitorOnly {
+        didSet {
+            userDefaults.set(codexApprovalPolicy.rawValue, forKey: Self.codexApprovalPolicyKey)
         }
     }
 
@@ -250,6 +297,7 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
 
     private let ipcBroker: LocalIPCBroker
     private let userDefaults: UserDefaults
+    private let codexConfigURL: URL
     private let pricingCatalog = ModelPricingCatalog.default
     @ObservationIgnored private nonisolated(unsafe) var listenTask: Task<Void, Never>?
     @ObservationIgnored private nonisolated(unsafe) var activeTickerTask: Task<Void, Never>?
@@ -257,6 +305,15 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     @ObservationIgnored private var activeRunStartedAt: Date?
     @ObservationIgnored private var lastActivityHeartbeat: Date?
     @ObservationIgnored private var activeStalenessTimeoutSeconds: TimeInterval = 35
+    private struct ExternalApprovalAlert: Equatable, Sendable {
+        let sessionID: String
+        let source: String
+        let projectName: String
+        let summary: String
+        let expiresAt: Date
+    }
+
+    @ObservationIgnored private var externalApprovalAlert: ExternalApprovalAlert?
     @ObservationIgnored private var lastTurnFinishedToastAt: [String: Date] = [:]
 
     @ObservationIgnored private var activitiesContinuation: AsyncStream<[LiveActivityItem]>.Continuation?
@@ -268,12 +325,21 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     @ObservationIgnored private var toastContinuation: AsyncStream<NotchToast>.Continuation?
     @ObservationIgnored public let toastStream: AsyncStream<NotchToast>
 
-    public init(ipcBroker: LocalIPCBroker, userDefaults: UserDefaults = .standard) {
+    public init(
+        ipcBroker: LocalIPCBroker,
+        userDefaults: UserDefaults = .standard,
+        codexConfigURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/config.toml")
+    ) {
         self.ipcBroker = ipcBroker
         self.userDefaults = userDefaults
+        self.codexConfigURL = codexConfigURL
         if let raw = userDefaults.string(forKey: Self.agyApprovalPolicyKey),
            let policy = AntigravityApprovalPolicy(rawValue: raw) {
             self.antigravityApprovalPolicy = policy
+        }
+        if let raw = userDefaults.string(forKey: Self.codexApprovalPolicyKey),
+           let policy = CodexApprovalPolicy(rawValue: raw) {
+            self.codexApprovalPolicy = policy
         }
         let act = AsyncStream.makeStream(of: [LiveActivityItem].self)
         self.activitiesStream = act.stream
@@ -341,6 +407,7 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         seedTask = nil
         stopActiveTicker()
         activeTool = nil
+        externalApprovalAlert = nil
         pendingApprovals.removeAll()
         for idx in sessions.indices {
             sessions[idx].pendingApproval = nil
@@ -399,6 +466,8 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
 
         let userPrompt = (rawJSON?["lastUserInput"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let detail = Self.extractDetail(from: rawJSON) ?? env.payload["raw"] ?? env.event
+        let justification = Self.extractJustification(from: rawJSON, detail: detail)
+        let permissionMode = rawJSON?["permission_mode"] as? String
 
         let turnCost = latestTurnCostUSD
         let transcriptPath = (rawJSON?["transcriptPath"] as? String) ?? (rawJSON?["transcript_path"] as? String)
@@ -472,6 +541,91 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                     await sendAntigravityDecision("allow", reason: nil, correlationId: cid)
                 }
             }
+        } else if env.source == "codex" && env.mode == .request, let cid = env.correlationId {
+            // Codex PermissionRequest runs BEFORE Guardian auto_review and BEFORE the Codex TUI prompt.
+            // Respect codexApprovalPolicy (default: monitorOnly / Notify Only) and never intercept auto_review / bypass / dontAsk.
+            let autoReviewEnabled = Self.isCodexAutoReviewEnabled(configURL: codexConfigURL)
+            let isNonInteractiveMode = permissionMode.map {
+                let lower = $0.lowercased()
+                return lower == "dontask" || lower == "bypasspermissions"
+            } ?? false
+            if codexApprovalPolicy.requiresApproval(
+                toolName: toolName,
+                detail: detail,
+                permissionMode: permissionMode,
+                autoReviewEnabled: autoReviewEnabled
+            ) {
+                if externalApprovalAlert?.sessionID == conversationID {
+                    externalApprovalAlert = nil
+                }
+                let approval = PendingAgentApproval(
+                    id: cid,
+                    source: env.source,
+                    event: env.event,
+                    toolName: toolName,
+                    detail: detail,
+                    justification: justification,
+                    isQuestion: env.event == "AskUserQuestion"
+                )
+                let wasEmpty = pendingApprovals.isEmpty
+                pendingApprovals.append(approval)
+                upsertSession(
+                    id: conversationID,
+                    source: env.source,
+                    projectName: projectName,
+                    title: userPrompt,
+                    modelName: modelName,
+                    status: .waitingApproval,
+                    step: AgentSessionStep(toolName: toolName, detail: detail, state: .running),
+                    turnCostUSD: turnCost,
+                    approval: approval
+                )
+                if wasEmpty {
+                    publishApprovalOverlay(approval)
+                }
+                publishActivities()
+            } else {
+                // Fast-path pass-through ({}) so Codex handles approval natively (Guardian auto_review or TUI prompt + prefix rules).
+                await sendPassthroughDecision(correlationId: cid)
+
+                // If Codex is actually pausing for human confirmation in the terminal (not auto_review / bypass / dontAsk),
+                // alert the user via an amber notch toast + persistent waiting pill until the user responds in Codex.
+                if !autoReviewEnabled && !isNonInteractiveMode {
+                    let friendly = Self.friendlyToolDisplay(toolName: toolName, detail: detail)
+                    let summary = justification ?? detail
+                    upsertSession(
+                        id: conversationID,
+                        source: env.source,
+                        projectName: projectName,
+                        title: userPrompt,
+                        modelName: modelName,
+                        status: .waitingForUser,
+                        step: AgentSessionStep(toolName: friendly.shortTool, detail: detail, state: .running),
+                        turnCostUSD: turnCost,
+                        approval: nil
+                    )
+                    if !sessions.contains(where: { $0.id != conversationID && $0.status == .running }) {
+                        clearActiveActivity()
+                    }
+                    externalApprovalAlert = ExternalApprovalAlert(
+                        sessionID: conversationID,
+                        source: env.source,
+                        projectName: projectName,
+                        summary: summary,
+                        expiresAt: Date().addingTimeInterval(120)
+                    )
+                    toastContinuation?.yield(NotchToast(
+                        title: "\(Self.providerLabel(env.source)) needs approval · \(projectName)",
+                        subtitle: summary,
+                        iconSystemName: "exclamationmark.shield.fill",
+                        accentColorName: "orange",
+                        targetTabID: "ai",
+                        duration: 6.0
+                    ))
+                    publishActivities()
+                }
+            }
+            return
         } else if env.mode == .request, let cid = env.correlationId {
             // Claude Code PermissionRequest / AskUserQuestion
             let approval = PendingAgentApproval(
@@ -480,6 +634,7 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                 event: env.event,
                 toolName: toolName,
                 detail: detail,
+                justification: justification,
                 isQuestion: env.event == "AskUserQuestion"
             )
             let wasEmpty = pendingApprovals.isEmpty
@@ -517,6 +672,9 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         }
 
         // Non-blocking lifecycle events (SessionStart, PreInvocation, PreToolUse(fast), PostToolUse, Stop, notify)
+        if externalApprovalAlert?.sessionID == conversationID {
+            externalApprovalAlert = nil
+        }
         switch env.event {
         case "SessionStart":
             upsertSession(
@@ -586,13 +744,24 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
             let shouldToast = lastTurnFinishedToastAt[dedupKey].map { now.timeIntervalSince($0) > 2.5 } ?? true
             if shouldToast {
                 lastTurnFinishedToastAt[dedupKey] = now
+                let finishedSession = sessions.first(where: { $0.id == conversationID })
+                let stepCount = finishedSession?.steps.count ?? 0
+                let summaryBase = (finishedSession?.title.isEmpty == false ? finishedSession?.title : nil) ?? projectName
+                let finishedSubtitle: String = {
+                    if isError { return "Stopped with error · \(projectName)" }
+                    if stepCount > 0 {
+                        return "\(summaryBase) · \(stepCount) \(stepCount == 1 ? "step" : "steps")"
+                    }
+                    return summaryBase
+                }()
                 toastContinuation?.yield(NotchToast(
-                    title: "\(Self.providerLabel(env.source)) · \(projectName)",
-                    subtitle: isError ? "Stopped with error — check session" : "Turn finished — waiting for your input",
-                    iconSystemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill",
-                    accentColorName: isError ? "orange" : "green",
+                    title: isError ? "\(Self.shortBrandName(env.source)) stopped" : "\(Self.shortBrandName(env.source)) finished",
+                    subtitle: finishedSubtitle,
+                    iconSystemName: isError ? "exclamationmark.triangle.fill" : Self.providerIcon(env.source),
+                    accentColorName: isError ? "orange" : Self.providerAccentName(env.source),
                     targetTabID: "ai",
-                    duration: 4.0
+                    duration: 4.5,
+                    trailingStyle: isError ? .chevron : .checkmarkRing
                 ))
             }
         default:
@@ -661,12 +830,16 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                 ]
             ]
         } else {
+            var decision: [String: Any] = [
+                "behavior": allow ? "allow" : "deny"
+            ]
+            if !allow {
+                decision["message"] = "Denied from NotchCore"
+            }
             responseObj = [
                 "hookSpecificOutput": [
                     "hookEventName": "PermissionRequest",
-                    "decision": [
-                        "behavior": allow ? "allow" : "deny"
-                    ]
+                    "decision": decision
                 ]
             ]
         }
@@ -676,10 +849,67 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         }
     }
 
+    /// Passes a pending `PermissionRequest` back to the host CLI (Codex / Claude) without returning a decision,
+    /// letting the terminal TUI show its native approval prompt (including persistent prefix rules).
+    public func deferApprovalToClient(id approvalID: String? = nil) async {
+        let targetIndex: Int?
+        if let approvalID {
+            targetIndex = pendingApprovals.firstIndex(where: { $0.id == approvalID })
+        } else {
+            targetIndex = pendingApprovals.isEmpty ? nil : 0
+        }
+        guard let targetIndex else { return }
+        let approval = pendingApprovals.remove(at: targetIndex)
+
+        for idx in sessions.indices where sessions[idx].pendingApproval?.id == approval.id {
+            sessions[idx].pendingApproval = nil
+            sessions[idx].status = .waitingForUser
+        }
+        if let next = pendingApprovals.first {
+            publishApprovalOverlay(next)
+        } else {
+            overlayContinuation?.yield(nil)
+        }
+        if pendingApprovals.isEmpty && !sessions.contains(where: { $0.status == .running }) {
+            clearActiveActivity()
+        }
+        publishActivities()
+
+        await sendPassthroughDecision(correlationId: approval.id)
+    }
+
+    private func sendPassthroughDecision(correlationId: String) async {
+        await ipcBroker.sendResponse(Data("{}\n".utf8), for: correlationId)
+    }
+
+    public static func isCodexAutoReviewEnabled(configURL: URL) -> Bool {
+        guard let content = try? String(contentsOf: configURL, encoding: .utf8) else { return false }
+        for line in content.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            // Stop at the first TOML [table] header; `approvals_reviewer` is a root-level setting.
+            if trimmed.hasPrefix("[") { break }
+            guard trimmed.hasPrefix("approvals_reviewer") else { continue }
+            let afterKey = trimmed.dropFirst("approvals_reviewer".count).drop(while: { $0 == " " || $0 == "\t" })
+            guard afterKey.first == "=" else { continue }
+            var valuePart = String(afterKey.dropFirst()).trimmingCharacters(in: .whitespaces)
+            if let commentIdx = valuePart.firstIndex(of: "#") {
+                valuePart = String(valuePart[..<commentIdx]).trimmingCharacters(in: .whitespaces)
+            }
+            let unquoted = valuePart.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")).lowercased()
+            return unquoted == "auto_review" || unquoted == "guardian_subagent"
+        }
+        return false
+    }
+
     public func markSessionRead(_ sessionID: String) {
         if let idx = sessions.firstIndex(where: { $0.id == sessionID }),
            sessions[idx].status == .waitingForUser {
             sessions[idx].status = .finished
+        }
+        if externalApprovalAlert?.sessionID == sessionID {
+            externalApprovalAlert = nil
+            publishActivities()
         }
     }
 
@@ -917,10 +1147,10 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         let shortTarget = compactDetail.count > 22 ? String(compactDetail.prefix(22)) + "…" : compactDetail
 
         switch lower {
-        case "run_command", "bash", "shell":
+        case "run_command", "bash", "shell", "exec_command", "shell_command", "local_shell":
             let cmd = compactDetail.split(separator: " ").prefix(2).joined(separator: " ")
             return (cmd.isEmpty ? "Running command" : "Run: \(cmd)", "Run", "terminal.fill")
-        case "edit_file", "write_file", "replace_file_content":
+        case "edit_file", "write_file", "replace_file_content", "apply_patch":
             let file = URL(fileURLWithPath: compactDetail).lastPathComponent
             return (file.isEmpty ? "Editing file" : "Edit \(file)", "Edit", "pencil.line")
         case "read_file", "view_file":
@@ -950,6 +1180,18 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
                 priority: .criticalApproval,
                 isAnimated: true
             ))
+        } else if let alert = externalApprovalAlert, alert.expiresAt > Date() {
+            items.append(LiveActivityItem(
+                id: "agent-external-approval-\(alert.sessionID)",
+                moduleID: id,
+                title: Self.collapsedActivityTitle(source: alert.source, projectName: alert.projectName),
+                subtitle: "Approve",
+                iconSystemName: "exclamationmark.shield.fill",
+                accentColorName: "orange",
+                priority: .criticalApproval,
+                isAnimated: true,
+                expiresAt: alert.expiresAt
+            ))
         } else if let tool = activeTool {
             let elapsedStr = Self.formatElapsed(activeElapsedSeconds)
             items.append(LiveActivityItem(
@@ -973,15 +1215,34 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
             priority: .criticalApproval,
             requiresKeyFocus: approval.isQuestion
         ) { [weak self] in
-            AnyView(AgentApprovalOverlayView(approval: approval) { allow, answer in
-                Task { await self?.respondToApproval(id: approval.id, allow: allow, answerText: answer) }
-            })
+            AnyView(AgentApprovalOverlayView(
+                approval: approval,
+                onRespond: { allow, answer in
+                    Task { await self?.respondToApproval(id: approval.id, allow: allow, answerText: answer) }
+                },
+                onDefer: approval.source == "codex" ? {
+                    Task { await self?.deferApprovalToClient(id: approval.id) }
+                } : nil
+            ))
         }
         overlayContinuation?.yield(request)
     }
 
     public func makePeekView(for activityID: String) -> AnyView? {
-        AnyView(
+        if let alert = externalApprovalAlert, alert.expiresAt > Date() {
+            return AnyView(
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .foregroundStyle(NotchTheme.amber)
+                    Text("\(Self.providerLabel(alert.source)) needs approval: \(alert.summary)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Spacer()
+                }
+            )
+        }
+        return AnyView(
             HStack(spacing: 8) {
                 Image(systemName: "sparkles")
                     .foregroundStyle(NotchTheme.purple)
@@ -998,12 +1259,8 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         )
     }
 
-    public func makeHomeCardView() -> AnyView {
-        AnyView(AgentHomeCardView(module: self))
-    }
-
     public func makeSectionView() -> AnyView {
-        AnyView(AgentTabSectionView(module: self))
+        AnyView(AgentProgressWorkspaceView(module: self))
     }
 
     public func makeSettingsView() -> AnyView {
@@ -1016,6 +1273,24 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
         case "claude": return "Claude Code"
         case "codex": return "Codex"
         default: return source.capitalized
+        }
+    }
+
+    public static func shortBrandName(_ source: String) -> String {
+        switch source.lowercased() {
+        case "antigravity": return "Antigravity"
+        case "claude": return "Claude"
+        case "codex": return "Codex"
+        default: return source.capitalized
+        }
+    }
+
+    public static func providerAccentName(_ source: String) -> String {
+        switch source.lowercased() {
+        case "claude": return "orange"
+        case "antigravity": return "purple"
+        case "codex": return "green"
+        default: return "orange"
         }
     }
 
@@ -1084,6 +1359,23 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
             ?? (json["message"] as? String)
     }
 
+    private static func extractJustification(from json: [String: Any]?, detail: String) -> String? {
+        guard let json else { return nil }
+        var candidate: String?
+        if let input = json["tool_input"] as? [String: Any] {
+            candidate = (input["description"] as? String) ?? (input["justification"] as? String)
+        }
+        if candidate == nil {
+            candidate = (json["description"] as? String) ?? (json["justification"] as? String)
+        }
+        guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed != detail else {
+            return nil
+        }
+        return trimmed
+    }
+
     private nonisolated static func computeLatestTurnCost(transcriptPath: String, catalog: ModelPricingCatalog) -> Double {
         guard let content = readTailString(url: URL(fileURLWithPath: transcriptPath), maxBytes: 65_536) else { return 0 }
         let lines = content.split(separator: "\n").suffix(40)
@@ -1097,31 +1389,100 @@ public final class AgentActivityModule: LiveActivityProvider, PeekContentProvide
     }
 }
 
+/// Slim horizontal permission banner matching Reference Img 5 ("Claude needs your permission" + Deny / Allow).
 private struct AgentApprovalOverlayView: View {
     let approval: PendingAgentApproval
     let onRespond: (Bool, String?) -> Void
+    let onDefer: (() -> Void)?
     @State private var answerText = ""
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 6) {
-                Image(systemName: AgentActivityModule.providerIcon(approval.source))
-                    .foregroundStyle(NotchTheme.amber)
-                Text("\(AgentActivityModule.providerLabel(approval.source)) · \(approval.toolName)")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
-                Spacer()
-                NotchMicroBadge("Approval", tint: NotchTheme.amber)
-            }
+    private var brandColor: Color {
+        switch approval.source.lowercased() {
+        case "claude": return Color(red: 0.85, green: 0.52, blue: 0.34)
+        case "antigravity": return NotchTheme.purple
+        case "codex": return NotchTheme.mint
+        default: return NotchTheme.amber
+        }
+    }
 
-            Text(approval.detail)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.9))
-                .lineLimit(2)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                // Rounded-square provider badge with bottom-right amber hand sub-badge
+                ZStack(alignment: .bottomTrailing) {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(brandColor.opacity(0.88))
+                        .frame(width: 38, height: 38)
+                        .overlay {
+                            Image(systemName: AgentActivityModule.providerIcon(approval.source))
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                    Circle()
+                        .fill(Color.black)
+                        .frame(width: 16, height: 16)
+                        .overlay {
+                            Image(systemName: approval.isQuestion ? "questionmark" : "hand.raised.fill")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(NotchTheme.amber)
+                        }
+                        .offset(x: 3, y: 3)
+                }
+                .frame(width: 40, height: 40)
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(approval.isQuestion
+                        ? "\(AgentActivityModule.shortBrandName(approval.source)) has a question"
+                        : "\(AgentActivityModule.shortBrandName(approval.source)) needs your permission")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+
+                    Text(approval.detail)
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(brandColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                Spacer(minLength: 8)
+
+                if !approval.isQuestion {
+                    HStack(spacing: 7) {
+                        if let onDefer {
+                            Button("In Codex") {
+                                onDefer()
+                            }
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color.white.opacity(0.08), in: Capsule())
+                            .buttonStyle(.plain)
+                        }
+
+                        Button("Deny") {
+                            onRespond(false, nil)
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 7)
+                        .background(Color.white.opacity(0.13), in: Capsule())
+                        .buttonStyle(.plain)
+
+                        Button("Allow") {
+                            onRespond(true, nil)
+                        }
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 7)
+                        .background(brandColor, in: Capsule())
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
 
             if approval.isQuestion {
                 HStack(spacing: 8) {
@@ -1129,34 +1490,18 @@ private struct AgentApprovalOverlayView: View {
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                         .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     Button("Send") {
                         onRespond(true, answerText)
                     }
-                    .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.mint, isProminent: true))
-                }
-            } else {
-                HStack(spacing: 8) {
-                    Spacer()
-                    Button("Deny") {
-                        onRespond(false, nil)
-                    }
-                    .buttonStyle(NotchPillButtonStyle())
-                    Button("Allow") {
-                        onRespond(true, nil)
-                    }
-                    .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.mint, isProminent: true))
+                    .buttonStyle(NotchPillButtonStyle(tint: brandColor, isProminent: true))
                 }
             }
         }
-        .padding(11)
-        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
-        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
     }
 }
 
@@ -1195,6 +1540,13 @@ private struct AgentHomeCardView: View {
                             .lineLimit(1)
                     }
 
+                    if let justification = approval.justification {
+                        Text(justification)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.white.opacity(0.78))
+                            .lineLimit(1)
+                    }
+
                     Text(approval.detail)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.88))
@@ -1213,6 +1565,12 @@ private struct AgentHomeCardView: View {
                             Task { await module.respondToApproval(id: approval.id, allow: true) }
                         }
                         .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.mint, isProminent: true))
+                        if approval.source == "codex" {
+                            Button("Decide in Codex") {
+                                Task { await module.deferApprovalToClient(id: approval.id) }
+                            }
+                            .buttonStyle(NotchPillButtonStyle())
+                        }
                         Spacer()
                     }
                 }
@@ -1425,25 +1783,40 @@ private struct AgentTabSectionView: View {
                         Spacer(minLength: 4)
 
                         if let approval = session.pendingApproval ?? (module.pendingApproval?.source == session.source ? module.pendingApproval : nil) {
-                            HStack(spacing: 8) {
-                                Text(approval.detail)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.white.opacity(0.9))
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 7)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-
-                                Button("Deny") {
-                                    Task { await module.respondToApproval(id: approval.id, allow: false) }
+                            VStack(alignment: .leading, spacing: 6) {
+                                if let justification = approval.justification {
+                                    Text(justification)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.82))
+                                        .lineLimit(2)
                                 }
-                                .buttonStyle(NotchPillButtonStyle())
+                                HStack(spacing: 8) {
+                                    Text(approval.detail)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.white.opacity(0.9))
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
-                                Button("Allow") {
-                                    Task { await module.respondToApproval(id: approval.id, allow: true) }
+                                    if approval.source == "codex" {
+                                        Button("In Codex") {
+                                            Task { await module.deferApprovalToClient(id: approval.id) }
+                                        }
+                                        .buttonStyle(NotchPillButtonStyle())
+                                    }
+
+                                    Button("Deny") {
+                                        Task { await module.respondToApproval(id: approval.id, allow: false) }
+                                    }
+                                    .buttonStyle(NotchPillButtonStyle())
+
+                                    Button("Allow") {
+                                        Task { await module.respondToApproval(id: approval.id, allow: true) }
+                                    }
+                                    .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.mint, isProminent: true))
                                 }
-                                .buttonStyle(NotchPillButtonStyle(tint: NotchTheme.mint, isProminent: true))
                             }
                         }
                     } else {
@@ -1586,7 +1959,7 @@ private struct AgentSettingsSectionView: View {
                     Text("Codex CLI (~/.codex/hooks.json & config.toml)")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(NotchTheme.textPrimary)
-                    Text("Live steps & Allow/Deny approvals (approve once via /hooks in Codex)")
+                    Text("Notify in notch on approvals (approve in terminal), or pick Risky/All for Allow/Deny")
                         .font(.system(size: 10.5))
                         .foregroundStyle(NotchTheme.textSecondary)
                 }
@@ -1609,6 +1982,20 @@ private struct AgentSettingsSectionView: View {
                     }
                 }
                 .buttonStyle(NotchPillButtonStyle(tint: codexInstalled ? nil : NotchTheme.purple, isProminent: !codexInstalled))
+            }
+
+            HStack(spacing: 8) {
+                Text("Codex Approval Gate")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(NotchTheme.textSecondary)
+                Spacer()
+                ForEach(CodexApprovalPolicy.allCases) { policy in
+                    let active = module.codexApprovalPolicy == policy
+                    Button(policy.label) {
+                        module.codexApprovalPolicy = policy
+                    }
+                    .buttonStyle(NotchPillButtonStyle(tint: active ? NotchTheme.purple : nil, isProminent: active))
+                }
             }
 
             if let statusMessage {

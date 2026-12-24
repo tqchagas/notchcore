@@ -7,7 +7,7 @@ import Testing
 
 @Suite("NotchShell Tests")
 struct NotchShellTests {
-    @Test("Collapsed pill size grows with active Live Activities and caps at maxCollapsedWidth")
+    @Test("Collapsed pill size reserves symmetrical detached mini-island slots and respects compact wings")
     func collapsedSizeGrowth() {
         let metrics = NotchDisplayMetrics(
             screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982),
@@ -23,13 +23,16 @@ struct NotchShellTests {
         #expect(idle.height == 34)
 
         let one = NotchGeometry.collapsedSize(metrics: metrics, activityCount: 1)
-        #expect(one.width == 436) // 180 + 236 symmetric wings + 20 ears
+        #expect(one.width == 420) // 180 + 220 symmetric wings + 20 ears
+
+        let oneCompact = NotchGeometry.collapsedSize(metrics: metrics, activityCount: 1, compactPrimary: true)
+        #expect(oneCompact.width == 324) // 180 + 124 compact wings + 20 ears
 
         let two = NotchGeometry.collapsedSize(metrics: metrics, activityCount: 2)
-        #expect(two.width == 536)
+        #expect(two.width == 500) // 420 main + 2 * 40pt symmetrical detached mini-island slots
 
-        let capped = NotchGeometry.collapsedSize(metrics: metrics, activityCount: 5)
-        #expect(capped.width == 600)
+        let twoCompact = NotchGeometry.collapsedSize(metrics: metrics, activityCount: 2, compactPrimary: true)
+        #expect(twoCompact.width == 404) // 324 main + 2 * 40pt symmetrical detached mini-island slots
     }
 
     @Test("Panel frame centers horizontally and anchors to top of screen")

@@ -14,8 +14,8 @@ public final class AIUsageModule: LiveActivityProvider, ToastProvider, HomeCardP
     public private(set) var state: ModuleState = .stopped
     public let isEnabledByDefault = true
 
-    public let defaultCardOrder = 15
-    public let cardSize: HomeCardSize = .compact
+    public let defaultCardOrder = 5
+    public let cardSize: HomeCardSize = .wide
     public let targetTab: SharedTabHost = .ai
     public let defaultSectionOrder = 10
     public let settingsOrder = 15
@@ -336,59 +336,124 @@ private struct AIUsageHomeCardView: View {
     private func meterColor(for ratio: Double) -> Color {
         if ratio >= 0.90 { return NotchTheme.red }
         if ratio >= 0.70 { return NotchTheme.amber }
-        return NotchTheme.blue
+        return NotchTheme.mint
     }
 
-    private static func formatCompactTokens(_ count: Int) -> String {
-        if count >= 1_000_000 {
-            return String(format: "%.1fM", Double(count) / 1_000_000.0)
-        }
-        if count >= 1_000 {
-            return String(format: "%.0fK", Double(count) / 1_000.0)
-        }
-        return "\(count)"
+    private func shortWindowTag(_ label: String, fallback: String) -> String {
+        let lower = label.lowercased()
+        if lower.contains("5h") { return "5h" }
+        if lower.contains("7d") || lower.contains("week") { return "7d" }
+        if lower.contains("24h") || lower.contains("1d") { return "24h" }
+        return fallback
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            let totalCost = module.snapshots.reduce(0) { $0 + $1.costTodayUSD }
-            NotchCardHeader("AI Limits", icon: "sparkles", tint: NotchTheme.purple) {
-                if totalCost > 0 {
-                    NotchMicroBadge(String(format: "$%.2f", totalCost), tint: NotchTheme.green)
+            NotchCardHeader("AI Limits", icon: "gauge.with.dots.needle.67percent", tint: NotchTheme.purple) {
+                Button {
+                    Task { await module.refreshNow() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(NotchTheme.textSecondary)
                 }
+                .buttonStyle(.plain)
+                .help("Refresh AI limits")
             }
 
-            ForEach(module.snapshots.prefix(3)) { snap in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        Text(snap.displayName)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        if let badge = snap.planBadge {
-                            NotchMicroBadge(badge)
-                        }
-                        Spacer(minLength: 4)
-                        Text("\(Int(round(snap.windowUsedRatio * 100)))%")
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundStyle(meterColor(for: snap.windowUsedRatio))
-                        if let reset = snap.resetCountdownText {
-                            Text(reset)
-                                .font(.system(size: 9.5, design: .monospaced))
-                                .foregroundStyle(NotchTheme.textTertiary)
-                        }
-                    }
-                    NotchCapsuleBar(value: snap.windowUsedRatio, tint: meterColor(for: snap.windowUsedRatio), height: 4.5)
+            if module.snapshots.isEmpty {
+                Spacer(minLength: 4)
+                Text("Checking Antigravity, Codex & Claude limits…")
+                    .font(.system(size: 11))
+                    .foregroundStyle(NotchTheme.textSecondary)
+            } else {
+                ForEach(module.snapshots.prefix(3)) { snap in
+                    let usedPct = Int(round(snap.windowUsedRatio * 100))
+                    let tint = meterColor(for: snap.windowUsedRatio)
+                    let primaryTag = shortWindowTag(snap.windowLabel, fallback: "5h")
+                    let activeBuckets = snap.extraBuckets.filter { !$0.isDisabled }
 
-                    if let secRatio = snap.secondaryWindowUsedRatio {
+                    VStack(alignment: .leading, spacing: 4) {
+                        // Provider name + plan badge
+                        HStack(spacing: 5) {
+                            Text(snap.displayName)
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            if let badge = snap.planBadge {
+                                NotchMicroBadge(badge)
+                            }
+                            Spacer(minLength: 4)
+                        }
+
+                        // Primary window (5h) with explicit reset countdown
                         HStack(spacing: 6) {
-                            Text(snap.secondaryWindowLabel ?? "7d")
-                                .font(.system(size: 9.5))
-                                .foregroundStyle(NotchTheme.textSecondary)
-                            NotchCapsuleBar(value: secRatio, tint: secRatio >= 0.85 ? NotchTheme.amber : NotchTheme.purple, height: 3.5)
-                            Text("\(Int(round(secRatio * 100)))%")
-                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(NotchTheme.textSecondary)
+                            Text(primaryTag)
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.72))
+                                .frame(width: 20, alignment: .leading)
+                            NotchCapsuleBar(value: snap.windowUsedRatio, tint: tint, height: 5.5)
+                            Text("\(usedPct)%")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(tint)
+                                .frame(minWidth: 30, alignment: .trailing)
+                            Text(snap.resetCountdownText.map { "↻ \($0)" } ?? "fresh")
+                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(.white.opacity(snap.resetCountdownText != nil ? 0.72 : 0.38))
+                                .lineLimit(1)
+                                .frame(minWidth: 50, alignment: .trailing)
+                        }
+
+                        // Secondary window (7d / days) with explicit reset countdown
+                        if let secRatio = snap.secondaryWindowUsedRatio {
+                            let secPct = Int(round(secRatio * 100))
+                            let secTint = meterColor(for: secRatio)
+                            let secTag = shortWindowTag(snap.secondaryWindowLabel ?? "7d", fallback: "7d")
+                            HStack(spacing: 6) {
+                                Text(secTag)
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.62))
+                                    .frame(width: 20, alignment: .leading)
+                                NotchCapsuleBar(value: secRatio, tint: secTint, height: 4.5)
+                                Text("\(secPct)%")
+                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(secTint)
+                                    .frame(minWidth: 30, alignment: .trailing)
+                                Text(snap.secondaryResetCountdownText.map { "↻ \($0)" } ?? "—")
+                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.white.opacity(snap.secondaryResetCountdownText != nil ? 0.68 : 0.35))
+                                    .lineLimit(1)
+                                    .frame(minWidth: 50, alignment: .trailing)
+                            }
+                        } else if !activeBuckets.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(activeBuckets.prefix(2)) { bucket in
+                                    let bPct = Int(round(bucket.usedRatio * 100))
+                                    let bTint = meterColor(for: bucket.usedRatio)
+                                    HStack(spacing: 3.5) {
+                                        Text(bucket.label)
+                                            .font(.system(size: 9, weight: .medium))
+                                            .foregroundStyle(NotchTheme.textSecondary)
+                                            .lineLimit(1)
+                                        Text("\(bPct)%")
+                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                            .monospacedDigit()
+                                            .foregroundStyle(bTint)
+                                        if let reset = bucket.resetCountdownText {
+                                            Text("↻\(reset)")
+                                                .font(.system(size: 8.5, design: .monospaced))
+                                                .foregroundStyle(.white.opacity(0.60))
+                                        }
+                                    }
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.white.opacity(0.06), in: Capsule())
+                                }
+                            }
                         }
                     }
                 }
@@ -399,11 +464,12 @@ private struct AIUsageHomeCardView: View {
 
 private struct AIUsageSectionView: View {
     let module: AIUsageModule
+    @State private var showUsageChart: Bool = false
 
     private func meterColor(for ratio: Double) -> Color {
         if ratio >= 0.90 { return NotchTheme.red }
         if ratio >= 0.70 { return NotchTheme.amber }
-        return NotchTheme.blue
+        return NotchTheme.mint
     }
 
     private static func formatCompactTokens(_ count: Int) -> String {
@@ -418,123 +484,219 @@ private struct AIUsageSectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            NotchCardHeader("AI Usage & Rate Limits", icon: "sparkles", tint: NotchTheme.purple) {
-                Button {
-                    Task { await module.refreshNow() }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
+            NotchCardHeader("AI Rate Limits", icon: "gauge.with.dots.needle.67percent", tint: NotchTheme.purple) {
+                HStack(spacing: 6) {
+                    if !module.dailySeries.isEmpty {
+                        Button {
+                            withAnimation(NotchTheme.snappySpring) {
+                                showUsageChart.toggle()
+                            }
+                        } label: {
+                            Label("7d Chart", systemImage: "chart.bar.xaxis")
+                        }
+                        .buttonStyle(NotchPillButtonStyle(tint: showUsageChart ? NotchTheme.purple : nil, isProminent: showUsageChart))
+                    }
+
+                    Button {
+                        Task { await module.refreshNow() }
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(NotchPillButtonStyle())
                 }
-                .buttonStyle(NotchPillButtonStyle())
             }
 
-            if !module.dailySeries.isEmpty {
-                Chart(module.dailySeries) { point in
-                    BarMark(
-                        x: .value("Day", point.date, unit: .day),
-                        y: .value("Tokens", point.tokens)
-                    )
-                    .foregroundStyle(NotchTheme.purple.gradient)
-                    .cornerRadius(4)
+            // HERO LIMITS GRID — side-by-side provider limit cards front and center
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 235), spacing: 10, alignment: .top)],
+                spacing: 10
+            ) {
+                ForEach(module.snapshots) { snap in
+                    providerLimitCard(snap)
                 }
-                .frame(height: 100)
             }
 
-            ForEach(module.snapshots) { snap in
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 6) {
-                        Image(systemName: snap.iconSystemName)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(NotchTheme.purple)
-                        Text(snap.displayName)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                        if let badge = snap.planBadge {
-                            NotchMicroBadge(badge)
-                        }
-                        Spacer()
-                        if snap.costTodayUSD > 0 {
-                            NotchMicroBadge(String(format: "$%.3f today", snap.costTodayUSD), tint: NotchTheme.green)
-                        }
+            if showUsageChart && !module.dailySeries.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("7-Day Token Usage")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(NotchTheme.textSecondary)
+                    Chart(module.dailySeries) { point in
+                        BarMark(
+                            x: .value("Day", point.date, unit: .day),
+                            y: .value("Tokens", point.tokens)
+                        )
+                        .foregroundStyle(NotchTheme.purple.gradient)
+                        .cornerRadius(4)
                     }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text(snap.windowLabel)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(NotchTheme.textSecondary)
-                            Spacer()
-                            Text("\(Int(round(snap.windowUsedRatio * 100)))%")
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                .foregroundStyle(meterColor(for: snap.windowUsedRatio))
-                            if let reset = snap.resetCountdownText {
-                                Text("• reset \(reset)")
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(NotchTheme.textTertiary)
-                            }
-                        }
-                        NotchCapsuleBar(value: snap.windowUsedRatio, tint: meterColor(for: snap.windowUsedRatio), height: 5.5)
-                    }
-
-                    if let secRatio = snap.secondaryWindowUsedRatio {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(snap.secondaryWindowLabel ?? "7d window")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(NotchTheme.textSecondary)
-                                Spacer()
-                                Text("\(Int(round(secRatio * 100)))%")
-                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(secRatio >= 0.85 ? NotchTheme.amber : NotchTheme.purple)
-                                if let reset = snap.secondaryResetCountdownText {
-                                    Text("• reset \(reset)")
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundStyle(NotchTheme.textTertiary)
-                                }
-                            }
-                            NotchCapsuleBar(value: secRatio, tint: secRatio >= 0.85 ? NotchTheme.amber : NotchTheme.purple, height: 5)
-                        }
-                    }
-
-                    ForEach(snap.extraBuckets.filter { !$0.isDisabled }) { bucket in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(bucket.label)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(NotchTheme.textSecondary)
-                                Spacer()
-                                Text("\(Int(round(bucket.usedRatio * 100)))%")
-                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(meterColor(for: bucket.usedRatio))
-                                if let reset = bucket.resetCountdownText {
-                                    Text("• reset \(reset)")
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundStyle(NotchTheme.textTertiary)
-                                }
-                            }
-                            NotchCapsuleBar(value: bucket.usedRatio, tint: meterColor(for: bucket.usedRatio), height: 4.5)
-                        }
-                    }
-
-                    HStack(spacing: 8) {
-                        if let note = snap.statusNote {
-                            Text(note)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(NotchTheme.textSecondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        if snap.tokensToday > 0 {
-                            NotchMicroBadge("\(Self.formatCompactTokens(snap.tokensToday)) tok today", tint: NotchTheme.cyan)
-                        }
-                    }
+                    .frame(height: 84)
                 }
                 .padding(10)
-                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5)
+                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+
+    private func providerLimitCard(_ snap: AIProviderSnapshot) -> some View {
+        let primaryUsedPct = Int(round(snap.windowUsedRatio * 100))
+        let primaryRemainingPct = max(0, 100 - primaryUsedPct)
+        let primaryTint = meterColor(for: snap.windowUsedRatio)
+        let activeBuckets = snap.extraBuckets.filter { !$0.isDisabled }
+
+        return VStack(alignment: .leading, spacing: 10) {
+            // Provider header
+            HStack(spacing: 7) {
+                Image(systemName: snap.iconSystemName)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(primaryTint)
+                    .frame(width: 24, height: 24)
+                    .background(primaryTint.opacity(0.16), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                Text(snap.displayName)
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                if let badge = snap.planBadge {
+                    NotchMicroBadge(badge, tint: .white)
+                }
+
+                Spacer(minLength: 4)
+            }
+
+            // PRIMARY LIMIT HERO METER (5h window + explicit reset countdown)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(snap.windowLabel)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.82))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 8.5, weight: .bold))
+                        Text(snap.resetCountdownText.map { "resets in \($0)" } ?? "window ready")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(.white.opacity(snap.resetCountdownText != nil ? 0.90 : 0.50))
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.09), in: Capsule())
+                }
+
+                HStack(alignment: .lastTextBaseline, spacing: 6) {
+                    Text("\(primaryUsedPct)%")
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(primaryTint)
+
+                    Text("\(primaryRemainingPct)% left")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(NotchTheme.textSecondary)
+
+                    Spacer(minLength: 4)
+                }
+
+                NotchCapsuleBar(value: snap.windowUsedRatio, tint: primaryTint, height: 8)
+            }
+
+            // SECONDARY LIMIT WINDOW (e.g. 7d / days window + explicit reset countdown)
+            if let secRatio = snap.secondaryWindowUsedRatio {
+                let secPct = Int(round(secRatio * 100))
+                let secTint = meterColor(for: secRatio)
+                Divider().overlay(Color.white.opacity(0.07))
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(snap.secondaryWindowLabel ?? "7d window")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                        Spacer(minLength: 4)
+                        Text("\(secPct)%")
+                            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(secTint)
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 8, weight: .bold))
+                            Text(snap.secondaryResetCountdownText ?? "—")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(.white.opacity(snap.secondaryResetCountdownText != nil ? 0.85 : 0.45))
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2.5)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                    }
+                    NotchCapsuleBar(value: secRatio, tint: secTint, height: 6)
                 }
             }
+
+            // MODEL / EXTRA QUOTA BUCKETS (e.g. Antigravity per-model limits)
+            if !activeBuckets.isEmpty {
+                Divider().overlay(Color.white.opacity(0.07))
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(activeBuckets) { bucket in
+                        let bucketPct = Int(round(bucket.usedRatio * 100))
+                        let bucketTint = meterColor(for: bucket.usedRatio)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 5) {
+                                Text(bucket.label)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .lineLimit(1)
+                                Spacer()
+                                Text("\(bucketPct)%")
+                                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(bucketTint)
+                                if let reset = bucket.resetCountdownText {
+                                    Text("↻ \(reset)")
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white.opacity(0.75))
+                                }
+                            }
+                            NotchCapsuleBar(value: bucket.usedRatio, tint: bucketTint, height: 5.5)
+                        }
+                    }
+                }
+            }
+
+            // SUBTLE SECONDARY METADATA FOOTER (status / tokens / cost)
+            if snap.statusNote != nil || snap.tokensToday > 0 || snap.costTodayUSD > 0 {
+                HStack(spacing: 6) {
+                    if let note = snap.statusNote {
+                        Text(note)
+                            .font(.system(size: 10))
+                            .foregroundStyle(NotchTheme.textTertiary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if snap.tokensToday > 0 {
+                        Text("\(Self.formatCompactTokens(snap.tokensToday)) tok")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(NotchTheme.textTertiary)
+                    }
+                    if snap.costTodayUSD > 0 {
+                        Text(String(format: "$%.2f", snap.costTodayUSD))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(NotchTheme.textTertiary)
+                    }
+                }
+                .padding(.top, 1)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(
+                    snap.windowUsedRatio >= 0.85 ? primaryTint.opacity(0.35) : Color.white.opacity(0.09),
+                    lineWidth: 0.75
+                )
         }
     }
 }

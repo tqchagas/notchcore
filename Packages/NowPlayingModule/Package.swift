@@ -20,6 +20,11 @@ let package = Package(
             name: "NowPlayingModule",
             dependencies: ["NotchCoreKit"],
             path: "Sources/NowPlayingModule"
+        ),
+        .testTarget(
+            name: "NowPlayingModuleTests",
+            dependencies: ["NowPlayingModule", "NotchCoreKit"],
+            path: "Tests/NowPlayingModuleTests"
         )
     ]
 )

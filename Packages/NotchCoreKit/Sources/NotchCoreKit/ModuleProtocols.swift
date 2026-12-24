@@ -4,6 +4,7 @@ public enum PermissionKind: String, CaseIterable, Codable, Sendable, Identifiabl
     case camera
     case accessibility
     case automation
+    case calendar
 
     public var id: String { rawValue }
 
@@ -12,6 +13,7 @@ public enum PermissionKind: String, CaseIterable, Codable, Sendable, Identifiabl
         case .camera: return "Camera"
         case .accessibility: return "Accessibility"
         case .automation: return "Automation"
+        case .calendar: return "Calendar"
         }
     }
 }
@@ -48,6 +50,12 @@ public enum LiveActivityPriority: Int, Comparable, Codable, Sendable {
     }
 }
 
+public enum NotchToastTrailingStyle: Equatable, Sendable {
+    case chevron
+    case batteryRing(percent: Int)
+    case checkmarkRing
+}
+
 public struct NotchToast: Identifiable, Equatable, Sendable {
     public let id: String
     public let title: String
@@ -56,6 +64,8 @@ public struct NotchToast: Identifiable, Equatable, Sendable {
     public let accentColorName: String
     public let targetTabID: String?
     public let duration: TimeInterval
+    public let trailingStyle: NotchToastTrailingStyle
+    public let subtitleAboveTitle: Bool
 
     public init(
         id: String = UUID().uuidString,
@@ -64,7 +74,9 @@ public struct NotchToast: Identifiable, Equatable, Sendable {
         iconSystemName: String,
         accentColorName: String = "accent",
         targetTabID: String? = nil,
-        duration: TimeInterval = 2.8
+        duration: TimeInterval = 2.8,
+        trailingStyle: NotchToastTrailingStyle = .chevron,
+        subtitleAboveTitle: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -73,7 +85,15 @@ public struct NotchToast: Identifiable, Equatable, Sendable {
         self.accentColorName = accentColorName
         self.targetTabID = targetTabID
         self.duration = duration
+        self.trailingStyle = trailingStyle
+        self.subtitleAboveTitle = subtitleAboveTitle
     }
+}
+
+public enum LiveActivityTrailingAccessory: Equatable, Sendable {
+    case auto
+    case battery(percent: Int, isCharging: Bool)
+    case text(String)
 }
 
 public struct LiveActivityItem: Identifiable, Equatable, Sendable {
@@ -88,6 +108,8 @@ public struct LiveActivityItem: Identifiable, Equatable, Sendable {
     public let artworkData: Data?
     public let expiresAt: Date?
     public let createdAt: Date
+    public let trailingAccessory: LiveActivityTrailingAccessory
+    public let compactTitleHidden: Bool
 
     public init(
         id: String,
@@ -100,7 +122,9 @@ public struct LiveActivityItem: Identifiable, Equatable, Sendable {
         isAnimated: Bool = false,
         artworkData: Data? = nil,
         expiresAt: Date? = nil,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        trailingAccessory: LiveActivityTrailingAccessory = .auto,
+        compactTitleHidden: Bool = false
     ) {
         self.id = id
         self.moduleID = moduleID
@@ -113,6 +137,8 @@ public struct LiveActivityItem: Identifiable, Equatable, Sendable {
         self.artworkData = artworkData
         self.expiresAt = expiresAt
         self.createdAt = createdAt
+        self.trailingAccessory = trailingAccessory
+        self.compactTitleHidden = compactTitleHidden
     }
 }
 

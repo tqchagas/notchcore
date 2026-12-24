@@ -34,5 +34,9 @@
 	<string>NotchCore uses the camera on-device for Camera Mirror.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>NotchCore reads connected AirPods and Bluetooth accessory battery levels.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>NotchCore shows upcoming meeting countdowns in the notch.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>NotchCore shows upcoming meeting countdowns in the notch.</string>
 </dict>
 </plist>

@@ -412,4 +412,281 @@ struct AgentActivityModuleTests {
         #expect(rootNotifyLines.count == 1)
         #expect(repaired.contains("\"--chain-arg\", \"/Users/dev/SkyComputerUseClient\", \"--chain-arg\", \"turn-ended\""))
     }
+
+    @Test("CodexApprovalPolicy defaults to monitorOnly, filters risky commands, and skips auto_review or non-interactive modes")
+    @MainActor
+    func codexApprovalPolicyFilteringAndDefaults() throws {
+        // Policy unit checks: monitorOnly never intercepts
+        #expect(!CodexApprovalPolicy.monitorOnly.requiresApproval(toolName: "Bash", detail: "rm -rf /tmp/foo"))
+        #expect(!CodexApprovalPolicy.monitorOnly.requiresApproval(toolName: "Bash", detail: "sudo launchctl list"))
+
+        // Policy unit checks: riskyOnly passes benign escalations and intercepts destructive shell commands
+        #expect(!CodexApprovalPolicy.riskyOnly.requiresApproval(toolName: "Bash", detail: "npm run build"))
+        #expect(!CodexApprovalPolicy.riskyOnly.requiresApproval(toolName: "Bash", detail: "node /private/tmp/securo-preview.cjs"))
+        #expect(!CodexApprovalPolicy.riskyOnly.requiresApproval(toolName: "Bash", detail: "cat src/app/actions/auth.ts; docker ps"))
+        #expect(CodexApprovalPolicy.riskyOnly.requiresApproval(toolName: "Bash", detail: "rm -rf /tmp/demo"))
+        #expect(CodexApprovalPolicy.riskyOnly.requiresApproval(toolName: "exec_command", detail: "git push --force origin main"))
+        #expect(CodexApprovalPolicy.riskyOnly.requiresApproval(toolName: "Bash", detail: "sudo rm -f /etc/hosts"))
+
+        // Policy unit checks: allEscalations intercepts normal escalations unless auto-review / bypass / dontAsk
+        #expect(CodexApprovalPolicy.allEscalations.requiresApproval(toolName: "Bash", detail: "npm run build", permissionMode: "default", autoReviewEnabled: false))
+        #expect(CodexApprovalPolicy.allEscalations.requiresApproval(toolName: "apply_patch", detail: "App.swift", permissionMode: "default", autoReviewEnabled: false))
+        #expect(!CodexApprovalPolicy.allEscalations.requiresApproval(toolName: "Bash", detail: "rm -rf /tmp/demo", permissionMode: "bypassPermissions", autoReviewEnabled: false))
+        #expect(!CodexApprovalPolicy.allEscalations.requiresApproval(toolName: "Bash", detail: "rm -rf /tmp/demo", permissionMode: "dontAsk", autoReviewEnabled: false))
+        #expect(!CodexApprovalPolicy.allEscalations.requiresApproval(toolName: "Bash", detail: "rm -rf /tmp/demo", permissionMode: "default", autoReviewEnabled: true))
+        #expect(!CodexApprovalPolicy.riskyOnly.requiresApproval(toolName: "Bash", detail: "rm -rf /tmp/demo", permissionMode: "default", autoReviewEnabled: true))
+
+        // TOML auto_review detection
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let userConfig = dir.appendingPathComponent("user.toml")
+        try "model = \"gpt-6.3-astra\"\napprovals_reviewer = \"user\"\n".write(to: userConfig, atomically: true, encoding: .utf8)
+        #expect(!AgentActivityModule.isCodexAutoReviewEnabled(configURL: userConfig))
+
+        let autoConfig = dir.appendingPathComponent("auto.toml")
+        try "model = \"gpt-6.3-astra\"\napprovals_reviewer = \"auto_review\"\n\n[tui]\napprovals_reviewer = \"user\"\n".write(to: autoConfig, atomically: true, encoding: .utf8)
+        #expect(AgentActivityModule.isCodexAutoReviewEnabled(configURL: autoConfig))
+
+        let guardianConfig = dir.appendingPathComponent("guardian.toml")
+        try "approvals_reviewer = 'guardian_subagent'\n".write(to: guardianConfig, atomically: true, encoding: .utf8)
+        #expect(AgentActivityModule.isCodexAutoReviewEnabled(configURL: guardianConfig))
+
+        // Module default & UserDefaults persistence
+        let suite = "notchcore.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let broker = LocalIPCBroker()
+        let module = AgentActivityModule(ipcBroker: broker, userDefaults: defaults, codexConfigURL: userConfig)
+        #expect(module.codexApprovalPolicy == .monitorOnly)
+
+        module.codexApprovalPolicy = .riskyOnly
+        let reloaded = AgentActivityModule(ipcBroker: broker, userDefaults: defaults, codexConfigURL: userConfig)
+        #expect(reloaded.codexApprovalPolicy == .riskyOnly)
+    }
+
+    @Test("Codex PermissionRequest passes through {} in monitorOnly/auto_review, extracts justification, and supports Decide in Codex")
+    @MainActor
+    func codexPermissionRequestIPCRoundTrip() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sockURL = dir.appendingPathComponent("ipc.sock")
+        let codexConfigURL = dir.appendingPathComponent("config.toml")
+        try "approvals_reviewer = \"user\"\n".write(to: codexConfigURL, atomically: true, encoding: .utf8)
+
+        let suite = "notchcore.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let broker = LocalIPCBroker(socketURL: sockURL)
+        let module = AgentActivityModule(ipcBroker: broker, userDefaults: defaults, codexConfigURL: codexConfigURL)
+        await module.start()
+        try await broker.start()
+        defer {
+            Task {
+                await module.stop()
+                await broker.stop()
+            }
+        }
+
+        func sendRequestAndReadReply(_ envelope: IPCEnvelope) async throws -> String {
+            let task = Task.detached(priority: .userInitiated) {
+                let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+                guard fd >= 0 else { throw POSIXError(.EIO) }
+                defer { close(fd) }
+
+                var addr = sockaddr_un()
+                addr.sun_family = sa_family_t(AF_UNIX)
+                let bytes = sockURL.path.utf8CString
+                withUnsafeMutableBytes(of: &addr.sun_path) { rawPtr in
+                    bytes.withUnsafeBytes { srcPtr in
+                        rawPtr.copyMemory(from: srcPtr)
+                    }
+                }
+                let rc = withUnsafePointer(to: &addr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                        connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+                    }
+                }
+                guard rc == 0 else { throw POSIXError(.ECONNREFUSED) }
+
+                var encoded = try JSONEncoder().encode(envelope)
+                encoded.append(UInt8(ascii: "\n"))
+                _ = encoded.withUnsafeBytes { raw in
+                    Darwin.write(fd, raw.baseAddress!, raw.count)
+                }
+
+                var data = Data()
+                var buf = [UInt8](repeating: 0, count: 4096)
+                var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                while poll(&pfd, 1, 2000) > 0 {
+                    let n = Darwin.read(fd, &buf, buf.count)
+                    if n <= 0 { break }
+                    data.append(contentsOf: buf[0..<n])
+                    if data.contains(UInt8(ascii: "\n")) { break }
+                }
+                return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return try await task.value
+        }
+
+        let benignRaw = #"{"session_id":"codex-s1","cwd":"/Users/dev/mc-securo","model":"gpt-6.3-astra","permission_mode":"default","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"cat src/app/actions/auth.ts; docker ps","description":"Posso verificar se o PostgreSQL local está rodando no Docker?","sandbox_permissions":"require_escalated"}}"#
+
+        // Capture live toasts and activities emitted by AgentActivityModule
+        final class StreamCollector<T: Sendable>: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [T] = []
+            func append(_ item: T) {
+                lock.lock()
+                items.append(item)
+                lock.unlock()
+            }
+            var snapshot: [T] {
+                lock.lock()
+                defer { lock.unlock() }
+                return items
+            }
+        }
+        let capturedToasts = StreamCollector<NotchToast>()
+        let capturedActivities = StreamCollector<[LiveActivityItem]>()
+        let toastTask = Task {
+            for await toast in module.toastStream {
+                capturedToasts.append(toast)
+            }
+        }
+        let activityTask = Task {
+            for await items in module.activitiesStream {
+                capturedActivities.append(items)
+            }
+        }
+        defer {
+            toastTask.cancel()
+            activityTask.cancel()
+        }
+
+        // 1. Default monitorOnly (Notify Only) -> immediate {} pass-through, NO blocking Allow overlay,
+        //    AND notifies user via amber toast + persistent amber "Approve" pill!
+        let monitorReply = try await sendRequestAndReadReply(IPCEnvelope(
+            source: "codex",
+            event: "PermissionRequest",
+            mode: .request,
+            correlationId: "codex-mon-1",
+            payload: ["raw": benignRaw]
+        ))
+        #expect(monitorReply == "{}")
+        #expect(module.pendingApproval == nil)
+        #expect(module.sessions.first(where: { $0.id == "codex-s1" })?.status == .waitingForUser)
+        #expect(module.hasAttentionNeeded)
+
+        for _ in 0..<40 where capturedToasts.snapshot.isEmpty {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let alertToast = try #require(capturedToasts.snapshot.last)
+        #expect(alertToast.title.contains("Codex"))
+        #expect(alertToast.title.contains("mc-securo"))
+        #expect(alertToast.subtitle == "Posso verificar se o PostgreSQL local está rodando no Docker?")
+        #expect(alertToast.accentColorName == "orange")
+
+        let latestActivity = capturedActivities.snapshot.last?.first
+        #expect(latestActivity?.accentColorName == "orange")
+        #expect(latestActivity?.subtitle == "Approve")
+        #expect(latestActivity?.priority == .criticalApproval)
+
+        // PostToolUse clears the waiting-for-approval pill once user approves in terminal
+        await module.handleBrokerEvent(.envelope(IPCEnvelope(
+            source: "codex",
+            event: "PostToolUse",
+            mode: .event,
+            payload: ["raw": #"{"session_id":"codex-s1","cwd":"/Users/dev/mc-securo","tool_name":"Bash"}"#]
+        )))
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(capturedActivities.snapshot.last?.first?.subtitle != "Approve")
+
+        // 2. riskyOnly with benign command -> immediate {} pass-through + still notifies user
+        let toastCountBeforeRiskyBenign = capturedToasts.snapshot.count
+        module.codexApprovalPolicy = .riskyOnly
+        let riskyBenignReply = try await sendRequestAndReadReply(IPCEnvelope(
+            source: "codex",
+            event: "PermissionRequest",
+            mode: .request,
+            correlationId: "codex-risky-benign",
+            payload: ["raw": benignRaw]
+        ))
+        #expect(riskyBenignReply == "{}")
+        #expect(module.pendingApproval == nil)
+        for _ in 0..<40 where capturedToasts.snapshot.count == toastCountBeforeRiskyBenign {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(capturedToasts.snapshot.count == toastCountBeforeRiskyBenign + 1)
+
+        // 3. riskyOnly with destructive command -> prompts with justification, Decide in Codex sends {}
+        let riskyRaw = #"{"session_id":"codex-s1","cwd":"/Users/dev/mc-securo","model":"gpt-6.3-astra","permission_mode":"default","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"rm -rf /private/tmp/mcsecuro-pg","description":"Posso remover o diretório temporário do Postgres?","sandbox_permissions":"require_escalated"}}"#
+        let deferReplyTask = Task {
+            try await sendRequestAndReadReply(IPCEnvelope(
+                source: "codex",
+                event: "PermissionRequest",
+                mode: .request,
+                correlationId: "codex-risky-defer",
+                payload: ["raw": riskyRaw]
+            ))
+        }
+        for _ in 0..<40 where module.pendingApproval?.id != "codex-risky-defer" {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(module.pendingApproval?.id == "codex-risky-defer")
+        #expect(module.pendingApproval?.justification == "Posso remover o diretório temporário do Postgres?")
+        #expect(module.pendingApproval?.detail == "rm -rf /private/tmp/mcsecuro-pg")
+
+        await module.deferApprovalToClient(id: "codex-risky-defer")
+        let deferReply = try await deferReplyTask.value
+        #expect(deferReply == "{}")
+        #expect(module.pendingApproval == nil)
+        #expect(module.sessions.first(where: { $0.id == "codex-s1" })?.status == .waitingForUser)
+
+        // 4. allEscalations with auto_review in config.toml -> immediate {} pass-through AND silent (no toast!)
+        let toastCountBeforeAutoReview = capturedToasts.snapshot.count
+        module.codexApprovalPolicy = .allEscalations
+        try "approvals_reviewer = \"auto_review\"\n".write(to: codexConfigURL, atomically: true, encoding: .utf8)
+        let autoReviewReply = try await sendRequestAndReadReply(IPCEnvelope(
+            source: "codex",
+            event: "PermissionRequest",
+            mode: .request,
+            correlationId: "codex-auto-review",
+            payload: ["raw": benignRaw]
+        ))
+        #expect(autoReviewReply == "{}")
+        #expect(module.pendingApproval == nil)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(capturedToasts.snapshot.count == toastCountBeforeAutoReview)
+
+        // 5. allEscalations with user reviewer -> prompts with justification and returns allow JSON
+        try "approvals_reviewer = \"user\"\n".write(to: codexConfigURL, atomically: true, encoding: .utf8)
+        let allowReplyTask = Task {
+            try await sendRequestAndReadReply(IPCEnvelope(
+                source: "codex",
+                event: "PermissionRequest",
+                mode: .request,
+                correlationId: "codex-all-allow",
+                payload: ["raw": benignRaw]
+            ))
+        }
+        for _ in 0..<40 where module.pendingApproval?.id != "codex-all-allow" {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(module.pendingApproval?.id == "codex-all-allow")
+        #expect(module.pendingApproval?.justification == "Posso verificar se o PostgreSQL local está rodando no Docker?")
+
+        await module.respondToApproval(id: "codex-all-allow", allow: true)
+        let allowReply = try await allowReplyTask.value
+        let allowJSON = try #require(JSONSerialization.jsonObject(with: Data(allowReply.utf8)) as? [String: Any])
+        let hookOut = try #require(allowJSON["hookSpecificOutput"] as? [String: Any])
+        let decision = try #require(hookOut["decision"] as? [String: Any])
+        #expect(hookOut["hookEventName"] as? String == "PermissionRequest")
+        #expect(decision["behavior"] as? String == "allow")
+        #expect(module.pendingApproval == nil)
+    }
 }

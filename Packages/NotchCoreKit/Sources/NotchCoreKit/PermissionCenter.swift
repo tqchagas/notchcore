@@ -59,6 +59,8 @@ public final class PermissionCenter {
             urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
         case .automation:
             urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
+        case .calendar:
+            urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
         }
         if let url = URL(string: urlString) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {

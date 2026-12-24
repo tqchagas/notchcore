@@ -1,6 +1,7 @@
 import AgentActivityModule
 import AIUsageModule
 import AppKit
+import CalendarModule
 import ClipboardModule
 import CommandPaletteModule
 import Darwin
@@ -109,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let nowPlaying = NowPlayingModule()
         let aiUsage = AIUsageModule(settings: registry.settings)
         let pomodoro = PomodoroModule()
+        let calendar = CalendarModule(permissions: registry.permissions)
         let keepAwake = KeepAwakeModule()
         self.keepAwake = keepAwake
         let agentActivity = AgentActivityModule(ipcBroker: registry.ipcBroker)
@@ -259,6 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registry.register(aiUsage)
         registry.register(palette)
         registry.register(pomodoro)
+        registry.register(calendar)
         registry.register(keepAwake)
         registry.register(agentActivity)
         registry.register(deviceBattery)

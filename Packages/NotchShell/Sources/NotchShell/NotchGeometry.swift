@@ -42,6 +42,13 @@ public struct NotchDisplayOption: Identifiable, Equatable, Sendable {
 public enum NotchGeometry {
     /// Width of the concave top ear on each side of `NotchShape`.
     public static let earWidth: CGFloat = 10
+    /// Diameter of the detached circular secondary Live Activity mini-island.
+    public static let detachedIslandDiameter: CGFloat = 32
+    /// Horizontal gap between the main notch edge and the detached circular mini-island.
+    public static let detachedIslandGap: CGFloat = 8
+    /// Total horizontal slot reserved on each side when a detached mini-island is shown
+    /// so the main notch remains pixel-centered over the physical camera cutout.
+    public static let detachedIslandSlotWidth: CGFloat = detachedIslandDiameter + detachedIslandGap
 
     @MainActor
     public static func availableDisplays() -> [NotchDisplayOption] {
@@ -107,23 +114,38 @@ public enum NotchGeometry {
         )
     }
 
-    public static func collapsedSize(
+    public static func collapsedMainBodySize(
         metrics: NotchDisplayMetrics,
-        activityCount: Int
+        hasPrimaryActivity: Bool,
+        compactWings: Bool = false
     ) -> CGSize {
-        if activityCount == 0 {
-            let earPadding = metrics.hasHardwareNotch ? (earWidth * 2) : 0
+        let earPadding = metrics.hasHardwareNotch ? (earWidth * 2) : 0
+        guard hasPrimaryActivity else {
             return CGSize(
                 width: metrics.hardwareNotchWidth + earPadding,
                 height: metrics.hardwareNotchHeight
             )
         }
-        // Symmetrical left + right wings flanking the physical camera cutout
-        // 1 activity -> 236pt wings (~118pt each side), grows with additional live activities
-        let wingPairWidth = CGFloat(min(activityCount, 3)) * 100 + 136
-        let earPadding = metrics.hasHardwareNotch ? (earWidth * 2) : 0
+        let wingPairWidth: CGFloat = compactWings ? 124 : 220
         let width = min(metrics.maxCollapsedWidth, metrics.hardwareNotchWidth + wingPairWidth + earPadding)
         return CGSize(width: max(metrics.hardwareNotchWidth + earPadding, width), height: metrics.hardwareNotchHeight)
+    }
+
+    public static func collapsedSize(
+        metrics: NotchDisplayMetrics,
+        activityCount: Int,
+        compactPrimary: Bool = false
+    ) -> CGSize {
+        let main = collapsedMainBodySize(
+            metrics: metrics,
+            hasPrimaryActivity: activityCount > 0,
+            compactWings: compactPrimary
+        )
+        guard activityCount >= 2 else { return main }
+        return CGSize(
+            width: main.width + (detachedIslandSlotWidth * 2),
+            height: main.height
+        )
     }
 
     public static func panelFrame(

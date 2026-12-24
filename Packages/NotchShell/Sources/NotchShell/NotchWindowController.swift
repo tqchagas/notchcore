@@ -245,19 +245,24 @@ public final class NotchWindowController: NSObject {
         let metrics = NotchGeometry.metrics(for: screen, settings: settings)
         viewModel.displayMetrics = metrics
 
+        let activities = viewModel.registry.liveActivities.visibleActivities
         let collapsed = NotchGeometry.collapsedSize(
             metrics: metrics,
-            activityCount: viewModel.registry.liveActivities.visibleActivities.count
+            activityCount: activities.count,
+            compactPrimary: activities.first?.compactTitleHidden ?? false
         )
         let hasToast = viewModel.registry.liveActivities.activeToast != nil
         let targetSize: CGSize
         if let overlay = viewModel.registry.liveActivities.activeOverlay, viewModel.presentation != .expanded {
             let isCompactHUD = overlay.id.hasPrefix("hud-")
-            let w = max(collapsed.width, isCompactHUD ? 360 : 410) + Self.shadowHorizontalPadding * 2
-            let h = metrics.hardwareNotchHeight + (isCompactHUD ? 48 : 156) + Self.shadowBottomPadding
+            let isSlimApproval = overlay.priority == .criticalApproval && !overlay.requiresKeyFocus
+            let overlayWidth: CGFloat = isCompactHUD ? 360 : (isSlimApproval ? 470 : 460)
+            let overlayExtraHeight: CGFloat = isCompactHUD ? 48 : (isSlimApproval ? 76 : 132)
+            let w = max(collapsed.width, overlayWidth) + Self.shadowHorizontalPadding * 2
+            let h = metrics.hardwareNotchHeight + overlayExtraHeight + Self.shadowBottomPadding
             targetSize = CGSize(width: w, height: h)
         } else if hasToast && viewModel.presentation != .expanded {
-            let w = max(collapsed.width, max(metrics.hardwareNotchWidth + 190, 390)) + Self.shadowHorizontalPadding * 2
+            let w = max(collapsed.width, max(metrics.hardwareNotchWidth + 210, 410)) + Self.shadowHorizontalPadding * 2
             let h = metrics.hardwareNotchHeight + 70 + Self.shadowBottomPadding
             targetSize = CGSize(width: w, height: h)
         } else {

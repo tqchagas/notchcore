@@ -44,9 +44,19 @@ public struct DevicePowerInfo: Identifiable, Equatable, Sendable {
     }
 }
 
+private extension Notification.Name {
+    static let notchCorePowerSourceDidChange = Notification.Name("com.notchcore.powerSourceDidChange")
+}
+
+private func notchCorePowerSourceCallback(_ context: UnsafeMutableRawPointer?) {
+    DispatchQueue.main.async {
+        NotificationCenter.default.post(name: .notchCorePowerSourceDidChange, object: nil)
+    }
+}
+
 @MainActor
 @Observable
-public final class DeviceBatteryModule: ToastProvider, HomeCardProvider {
+public final class DeviceBatteryModule: LiveActivityProvider, ToastProvider, HomeCardProvider, SettingsSectionProvider {
     public let id = "device-battery"
     public let displayName = "AirPods & Batteries"
     public let iconSystemName = "airpodspro"
@@ -56,31 +66,59 @@ public final class DeviceBatteryModule: ToastProvider, HomeCardProvider {
 
     public let defaultCardOrder = 22
     public let cardSize: HomeCardSize = .compact
+    public let settingsOrder = 25
+
+    private static let keepChargingKey = "notchcore.battery.keepChargingPersistent"
+
+    /// When true, keeps the Charging Live Activity visible in the notch while plugged in.
+    /// When false (default), shows a 5-second Dynamic Island-style pulse on plug-in.
+    public var keepChargingActivityPersistent: Bool = false {
+        didSet {
+            UserDefaults.standard.set(keepChargingActivityPersistent, forKey: Self.keepChargingKey)
+            syncChargingLiveActivityFromCurrentState()
+        }
+    }
 
     public private(set) var devices: [DevicePowerInfo] = []
     public private(set) var busyDeviceIDs: Set<String> = []
     public var busyDeviceID: String? { busyDeviceIDs.first }
 
     @ObservationIgnored private nonisolated(unsafe) var pollTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var powerRunLoopSource: CFRunLoopSource?
+    @ObservationIgnored private nonisolated(unsafe) var powerNotificationObserver: NSObjectProtocol?
     @ObservationIgnored private var knownConnectedBT: Set<String> = []
+    @ObservationIgnored private var lastKnownChargingState: Bool?
     @ObservationIgnored private var notifiedLowBattery = false
     @ObservationIgnored private var notifiedFullCharge = false
+    @ObservationIgnored private var activitiesContinuation: AsyncStream<[LiveActivityItem]>.Continuation?
+    @ObservationIgnored public let activitiesStream: AsyncStream<[LiveActivityItem]>
     @ObservationIgnored private var toastContinuation: AsyncStream<NotchToast>.Continuation?
     @ObservationIgnored public let toastStream: AsyncStream<NotchToast>
 
     public init() {
+        let act = AsyncStream.makeStream(of: [LiveActivityItem].self)
+        self.activitiesStream = act.stream
+        self.activitiesContinuation = act.continuation
         let t = AsyncStream.makeStream(of: NotchToast.self)
         self.toastStream = t.stream
         self.toastContinuation = t.continuation
+        self.keepChargingActivityPersistent = UserDefaults.standard.bool(forKey: Self.keepChargingKey)
     }
 
     deinit {
         pollTask?.cancel()
+        if let source = powerRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode)
+        }
+        if let powerNotificationObserver {
+            NotificationCenter.default.removeObserver(powerNotificationObserver)
+        }
     }
 
     public func start() async {
         guard state != .running else { return }
         state = .running
+        installPowerSourceMonitor()
         await refreshAsync(emitToasts: false)
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -94,7 +132,66 @@ public final class DeviceBatteryModule: ToastProvider, HomeCardProvider {
     public func stop() async {
         pollTask?.cancel()
         pollTask = nil
+        removePowerSourceMonitor()
+        lastKnownChargingState = nil
+        activitiesContinuation?.yield([])
         state = .stopped
+    }
+
+    private func installPowerSourceMonitor() {
+        removePowerSourceMonitor()
+        powerNotificationObserver = NotificationCenter.default.addObserver(
+            forName: .notchCorePowerSourceDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.refreshAsync(emitToasts: true)
+            }
+        }
+        if let source = IOPSNotificationCreateRunLoopSource(notchCorePowerSourceCallback, nil)?.takeRetainedValue() {
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
+            powerRunLoopSource = source
+        }
+    }
+
+    private func removePowerSourceMonitor() {
+        if let source = powerRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode)
+            powerRunLoopSource = nil
+        }
+        if let powerNotificationObserver {
+            NotificationCenter.default.removeObserver(powerNotificationObserver)
+            self.powerNotificationObserver = nil
+        }
+    }
+
+    private func syncChargingLiveActivityFromCurrentState() {
+        guard let mac = devices.first(where: { $0.id == "mac-battery" }) else {
+            activitiesContinuation?.yield([])
+            return
+        }
+        if mac.isCharging && keepChargingActivityPersistent {
+            publishChargingActivity(percent: mac.percent, persistent: true)
+        } else {
+            activitiesContinuation?.yield([])
+        }
+    }
+
+    private func publishChargingActivity(percent: Int, persistent: Bool) {
+        let item = LiveActivityItem(
+            id: "mac-charging",
+            moduleID: id,
+            title: "Charging",
+            subtitle: "\(percent)%",
+            iconSystemName: "bolt.fill",
+            accentColorName: "green",
+            priority: .alert,
+            isAnimated: false,
+            expiresAt: persistent ? nil : Date().addingTimeInterval(5.0),
+            trailingAccessory: .battery(percent: percent, isCharging: true)
+        )
+        activitiesContinuation?.yield([item])
     }
 
     public func toggleBluetoothConnection(deviceID: String) {
@@ -119,16 +216,20 @@ public final class DeviceBatteryModule: ToastProvider, HomeCardProvider {
             await self.refreshAsync(emitToasts: false)
 
             guard let outcome else { return }
-            let nowConnected = self.devices.first(where: { $0.id == deviceID })?.isConnected ?? false
+            let matchedDev = self.devices.first(where: { $0.id == deviceID })
+            let nowConnected = matchedDev?.isConnected ?? false
             let ok = outcome.succeeded && (nowConnected == outcome.targetConnect)
             if ok {
+                let pct = matchedDev?.percent ?? 0
                 self.toastContinuation?.yield(NotchToast(
                     title: outcome.name,
                     subtitle: outcome.targetConnect ? "Connected" : "Disconnected",
-                    iconSystemName: "airpodspro",
+                    iconSystemName: matchedDev?.iconSystemName ?? "airpodspro",
                     accentColorName: outcome.targetConnect ? "green" : "blue",
                     targetTabID: "home",
-                    duration: 2.4
+                    duration: 3.4,
+                    trailingStyle: (outcome.targetConnect && pct > 0) ? .batteryRing(percent: pct) : .chevron,
+                    subtitleAboveTitle: outcome.targetConnect
                 ))
             } else {
                 self.toastContinuation?.yield(NotchToast(
@@ -151,6 +252,17 @@ public final class DeviceBatteryModule: ToastProvider, HomeCardProvider {
         var list: [DevicePowerInfo] = []
         if let mac {
             list.append(mac)
+            let previousCharging = lastKnownChargingState
+            lastKnownChargingState = mac.isCharging
+
+            if !mac.isCharging {
+                activitiesContinuation?.yield([])
+            } else if emitToasts && previousCharging == false {
+                publishChargingActivity(percent: mac.percent, persistent: keepChargingActivityPersistent)
+            } else if keepChargingActivityPersistent {
+                publishChargingActivity(percent: mac.percent, persistent: true)
+            }
+
             if emitToasts {
                 if !mac.isCharging && mac.percent <= 20 && !notifiedLowBattery {
                     notifiedLowBattery = true
@@ -187,11 +299,13 @@ public final class DeviceBatteryModule: ToastProvider, HomeCardProvider {
             for dev in btDevices where dev.isConnected && !knownConnectedBT.contains(dev.id) {
                 toastContinuation?.yield(NotchToast(
                     title: dev.name,
-                    subtitle: dev.detail ?? (dev.percent > 0 ? "\(dev.percent)% • Connected" : "Connected"),
+                    subtitle: "Connected",
                     iconSystemName: dev.iconSystemName,
                     accentColorName: "green",
                     targetTabID: "home",
-                    duration: 3.5
+                    duration: 3.8,
+                    trailingStyle: dev.percent > 0 ? .batteryRing(percent: dev.percent) : .chevron,
+                    subtitleAboveTitle: true
                 ))
             }
         }
@@ -304,6 +418,29 @@ public final class DeviceBatteryModule: ToastProvider, HomeCardProvider {
 
     public func makeHomeCardView() -> AnyView {
         AnyView(DeviceBatteryHomeCardView(module: self))
+    }
+
+    public func makeSettingsView() -> AnyView {
+        AnyView(DeviceBatterySettingsView(module: self))
+    }
+}
+
+private struct DeviceBatterySettingsView: View {
+    @Bindable var module: DeviceBatteryModule
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            NotchCardHeader("Charging & Batteries", icon: "bolt.fill", tint: NotchTheme.green)
+
+            Toggle("Keep Charging Live Activity visible while plugged in", isOn: $module.keepChargingActivityPersistent)
+                .toggleStyle(.switch)
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.9))
+
+            Text("When disabled, plugging in shows a 5-second Charging pulse in the notch.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(NotchTheme.textSecondary)
+        }
     }
 }
 

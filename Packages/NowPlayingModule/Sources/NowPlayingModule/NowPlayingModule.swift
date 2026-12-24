@@ -50,7 +50,7 @@ public struct NowPlayingTrack: Equatable, Sendable {
 
 @MainActor
 @Observable
-public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, HomeCardProvider, SettingsSectionProvider {
+public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, HomeCardProvider, NotchTabProvider, SettingsSectionProvider {
     public let id = "now-playing"
     public let displayName = "Now Playing"
     public let iconSystemName = "music.note"
@@ -60,6 +60,11 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
 
     public let defaultCardOrder = 10
     public let cardSize: HomeCardSize = .wide
+    public let tabID = "music"
+    public let tabTitle = "Music"
+    public let tabIcon = "play.fill"
+    public let defaultTabOrder = 10
+    public let requiresKeyFocus = false
     public let settingsOrder = 10
 
     /// Seconds to keep a paused track visible on the collapsed notch before retracting (0 = never hide).
@@ -72,8 +77,13 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
 
     public private(set) var currentTrack: NowPlayingTrack?
     public private(set) var artworkImage: NSImage?
+    public private(set) var currentLyrics: TrackLyrics?
+    public private(set) var isLoadingLyrics: Bool = false
+    public let audioOutput = AudioOutputManager()
     private var artworkData: Data?
     private var isHiddenFromPillDueToPause: Bool = false
+    private var lastLyricsTrackKey: String?
+    private let lyricsClient = LRCLIBClient()
 
     @ObservationIgnored private nonisolated(unsafe) var spotifyObserver: NSObjectProtocol?
     @ObservationIgnored private nonisolated(unsafe) var musicObserver: NSObjectProtocol?
@@ -81,6 +91,7 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
     @ObservationIgnored private nonisolated(unsafe) var progressTask: Task<Void, Never>?
     @ObservationIgnored private nonisolated(unsafe) var pausedHideTask: Task<Void, Never>?
     @ObservationIgnored private nonisolated(unsafe) var artworkTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var lyricsTask: Task<Void, Never>?
     @ObservationIgnored private nonisolated(unsafe) var seekDebounceTask: Task<Void, Never>?
     @ObservationIgnored private nonisolated(unsafe) var volumeDebounceTask: Task<Void, Never>?
     @ObservationIgnored private let scriptQueue = DispatchQueue(label: "com.notchcore.nowplaying.applescript", qos: .userInitiated)
@@ -105,6 +116,7 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
         progressTask?.cancel()
         pausedHideTask?.cancel()
         artworkTask?.cancel()
+        lyricsTask?.cancel()
         seekDebounceTask?.cancel()
         volumeDebounceTask?.cancel()
     }
@@ -112,6 +124,7 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
     public func start() async {
         guard state != .running else { return }
         state = .running
+        audioOutput.start()
 
         let center = DistributedNotificationCenter.default()
         spotifyObserver = center.addObserver(
@@ -176,13 +189,19 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
         pausedHideTask = nil
         artworkTask?.cancel()
         artworkTask = nil
+        lyricsTask?.cancel()
+        lyricsTask = nil
         seekDebounceTask?.cancel()
         seekDebounceTask = nil
         volumeDebounceTask?.cancel()
         volumeDebounceTask = nil
+        audioOutput.stop()
         currentTrack = nil
         artworkImage = nil
         artworkData = nil
+        currentLyrics = nil
+        isLoadingLyrics = false
+        lastLyricsTrackKey = nil
         isHiddenFromPillDueToPause = false
         state = .stopped
         activitiesContinuation?.yield([])
@@ -304,9 +323,14 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
         pausedHideTask = nil
         artworkTask?.cancel()
         artworkTask = nil
+        lyricsTask?.cancel()
+        lyricsTask = nil
         currentTrack = nil
         artworkImage = nil
         artworkData = nil
+        currentLyrics = nil
+        isLoadingLyrics = false
+        lastLyricsTrackKey = nil
         isHiddenFromPillDueToPause = false
         publishLiveActivity()
     }
@@ -337,6 +361,7 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
         if !sameArt {
             loadArtwork(url: artURL)
         }
+        fetchLyricsIfNeeded()
         syncProgressTimer()
         schedulePausedRetractIfNeeded()
         publishLiveActivity()
@@ -369,6 +394,10 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
             appVolume: prev?.appVolume ?? 80
         )
         isHiddenFromPillDueToPause = false
+        if !sameTrack || artworkImage == nil {
+            loadAppleMusicArtworkFallback(title: title, artist: artist)
+        }
+        fetchLyricsIfNeeded()
         syncProgressTimer()
         schedulePausedRetractIfNeeded()
         publishLiveActivity()
@@ -417,6 +446,10 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
                     isPlaying: stateStr.lowercased() == "playing",
                     appVolume: min(100, max(0, vol))
                 )
+                self.fetchLyricsIfNeeded()
+                if player == .appleMusic && self.artworkImage == nil {
+                    self.loadAppleMusicArtworkFallback(title: title, artist: artist)
+                }
                 self.syncProgressTimer()
                 self.schedulePausedRetractIfNeeded()
                 self.publishLiveActivity()
@@ -443,16 +476,92 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
         }
     }
 
+    public func retryLyrics() {
+        lastLyricsTrackKey = nil
+        fetchLyricsIfNeeded()
+    }
+
+    private func fetchLyricsIfNeeded() {
+        guard let track = currentTrack else {
+            lyricsTask?.cancel()
+            lyricsTask = nil
+            currentLyrics = nil
+            isLoadingLyrics = false
+            lastLyricsTrackKey = nil
+            return
+        }
+        let key = "\(track.artist.lowercased())|\(track.title.lowercased())"
+        if key == lastLyricsTrackKey {
+            return
+        }
+        lastLyricsTrackKey = key
+        lyricsTask?.cancel()
+        currentLyrics = nil
+        isLoadingLyrics = true
+
+        let title = track.title
+        let artist = track.artist
+        let album = track.album
+        let duration = track.duration
+        lyricsTask = Task { [weak self] in
+            guard let self else { return }
+            let fetched = await self.lyricsClient.fetchLyrics(
+                title: title,
+                artist: artist,
+                album: album,
+                duration: duration
+            )
+            guard !Task.isCancelled else { return }
+            let currentKey = self.currentTrack.map { "\($0.artist.lowercased())|\($0.title.lowercased())" }
+            guard currentKey == key else { return }
+            self.currentLyrics = fetched
+            self.isLoadingLyrics = false
+        }
+    }
+
+    private func loadAppleMusicArtworkFallback(title: String, artist: String) {
+        artworkTask?.cancel()
+        artworkTask = nil
+        let query = [title, artist].filter { !$0.isEmpty }.joined(separator: " ")
+        guard !query.isEmpty else { return }
+        var components = URLComponents(string: "https://itunes.apple.com/search")
+        components?.queryItems = [
+            URLQueryItem(name: "term", value: query),
+            URLQueryItem(name: "entity", value: "song"),
+            URLQueryItem(name: "limit", value: "1")
+        ]
+        guard let searchURL = components?.url else { return }
+        let expectedKey = "\(artist.lowercased())|\(title.lowercased())"
+
+        artworkTask = Task { [weak self] in
+            guard let (data, _) = try? await URLSession.shared.data(from: searchURL),
+                  !Task.isCancelled,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let results = json["results"] as? [[String: Any]],
+                  let rawArt = results.first?["artworkUrl100"] as? String,
+                  let artURL = URL(string: rawArt.replacingOccurrences(of: "100x100", with: "300x300")),
+                  let (imgData, _) = try? await URLSession.shared.data(from: artURL),
+                  !Task.isCancelled,
+                  let img = NSImage(data: imgData) else { return }
+            guard let self else { return }
+            let currentKey = self.currentTrack.map { "\($0.artist.lowercased())|\($0.title.lowercased())" }
+            guard currentKey == expectedKey else { return }
+            self.artworkImage = img
+            self.artworkData = imgData
+            self.publishLiveActivity()
+        }
+    }
+
     private func syncProgressTimer() {
         progressTask?.cancel()
         progressTask = nil
         guard currentTrack?.isPlaying == true else { return }
         progressTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let self else { break }
                 if var track = self.currentTrack, track.isPlaying {
-                    track.position = min(track.duration, track.position + 1)
+                    track.position = min(track.duration, track.position + 0.25)
                     self.currentTrack = track
                 }
             }
@@ -503,6 +612,10 @@ public final class NowPlayingModule: LiveActivityProvider, PeekContentProvider, 
 
     public func makeHomeCardView() -> AnyView {
         AnyView(NowPlayingHomeCardView(module: self))
+    }
+
+    public func makeTabView() -> AnyView {
+        AnyView(NowPlayingMusicTabView(module: self))
     }
 
     public func makeSettingsView() -> AnyView {
